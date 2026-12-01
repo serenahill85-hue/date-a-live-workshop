@@ -1,4 +1,4 @@
-// 由 tools/extract-from-base.mjs 从《约会大作战P-v1.6.json》确定性生成，请勿手改。
+// 由 tools/sync-from-card-dev.mjs 从主卡工程源码确定性生成，请勿手改。
 export const CARD_ID = 'date-a-live';
 export const ENTRY_SCRIPT_ID = 'dal-workshop-v1';
 export const ENTRY_SCRIPT_NAME = '约会大作战 · 创意工坊';
@@ -761,14 +761,545 @@ export const BUILTIN_AVATARS = [
     "artPath": "/art/dialogue/squares/sq-shido-winter-27775bfae6.webp"
   },
   {
+    "key": "sq_shido_combat",
+    "roleName": "五河士道",
+    "variant": "共鸣",
+    "relFile": "dialogue/squares/sq-shido-combat-424338af66.webp",
+    "artPath": "/art/dialogue/squares/sq-shido-combat-424338af66.webp"
+  },
+  {
     "key": "sq_shiori_school",
     "roleName": "五河士织",
     "variant": "校服",
     "relFile": "dialogue/squares/sq-shiori-school-3e350ac242.webp",
     "artPath": "/art/dialogue/squares/sq-shiori-school-3e350ac242.webp"
+  },
+  {
+    "key": "ai_school",
+    "roleName": "山吹亚衣",
+    "variant": "school",
+    "relFile": "chat-avatars/compact/ai_school-08b020b263.webp",
+    "artPath": "/art/chat-avatars/compact/ai_school-08b020b263.webp"
+  },
+  {
+    "key": "artemisia_cr",
+    "roleName": "阿尔缇米希亚",
+    "variant": "cr",
+    "relFile": "chat-avatars/compact/artemisia_cr-f12f5dce98.webp",
+    "artPath": "/art/chat-avatars/compact/artemisia_cr-f12f5dce98.webp"
+  },
+  {
+    "key": "ast_trooper",
+    "roleName": "AST队员",
+    "variant": "trooper",
+    "relFile": "chat-avatars/compact/ast_trooper-d4f960990f.webp",
+    "artPath": "/art/chat-avatars/compact/ast_trooper-d4f960990f.webp"
+  },
+  {
+    "key": "dem_wizard",
+    "roleName": "DEM魔术师",
+    "variant": "wizard",
+    "relFile": "chat-avatars/compact/dem_wizard-a8e9c8a6a0.webp",
+    "artPath": "/art/chat-avatars/compact/dem_wizard-a8e9c8a6a0.webp"
+  },
+  {
+    "key": "ellen_pendragon",
+    "roleName": "艾莲·梅瑟斯",
+    "variant": "pendragon",
+    "relFile": "chat-avatars/compact/ellen_pendragon-107acdd58a.webp",
+    "artPath": "/art/chat-avatars/compact/ellen_pendragon-107acdd58a.webp"
+  },
+  {
+    "key": "hibiki_portrait",
+    "roleName": "绯衣响",
+    "variant": "portrait",
+    "relFile": "chat-avatars/compact/hibiki_portrait-050c9f292e.webp",
+    "artPath": "/art/chat-avatars/compact/hibiki_portrait-050c9f292e.webp"
+  },
+  {
+    "key": "jessica_scarlet",
+    "roleName": "洁西卡·贝里",
+    "variant": "scarlet",
+    "relFile": "chat-avatars/compact/jessica_scarlet-b7fe5c5092.webp",
+    "artPath": "/art/chat-avatars/compact/jessica_scarlet-b7fe5c5092.webp"
+  },
+  {
+    "key": "kannazuki_officer",
+    "roleName": "神无月恭平",
+    "variant": "officer",
+    "relFile": "chat-avatars/compact/kannazuki_officer-72e15b7501.webp",
+    "artPath": "/art/chat-avatars/compact/kannazuki_officer-72e15b7501.webp"
+  },
+  {
+    "key": "karen_secretary",
+    "roleName": "嘉莲·梅瑟斯",
+    "variant": "secretary",
+    "relFile": "chat-avatars/compact/karen_secretary-e418857a13.webp",
+    "artPath": "/art/chat-avatars/compact/karen_secretary-e418857a13.webp"
+  },
+  {
+    "key": "mai_school",
+    "roleName": "叶樱麻衣",
+    "variant": "school",
+    "relFile": "chat-avatars/compact/mai_school-564da652c2.webp",
+    "artPath": "/art/chat-avatars/compact/mai_school-564da652c2.webp"
+  },
+  {
+    "key": "mana_casual",
+    "roleName": "崇宫真那",
+    "variant": "casual",
+    "relFile": "chat-avatars/compact/mana_casual-d3df328dac.webp",
+    "artPath": "/art/chat-avatars/compact/mana_casual-d3df328dac.webp"
+  },
+  {
+    "key": "mana_murakumo",
+    "roleName": "崇宫真那",
+    "variant": "murakumo",
+    "relFile": "chat-avatars/compact/mana_murakumo-e533e1aa17.webp",
+    "artPath": "/art/chat-avatars/compact/mana_murakumo-e533e1aa17.webp"
+  },
+  {
+    "key": "mana_vanargandr",
+    "roleName": "崇宫真那",
+    "variant": "vanargandr",
+    "relFile": "chat-avatars/compact/mana_vanargandr-52c209f149.webp",
+    "artPath": "/art/chat-avatars/compact/mana_vanargandr-52c209f149.webp"
+  },
+  {
+    "key": "mii_school",
+    "roleName": "藤袴美衣",
+    "variant": "school",
+    "relFile": "chat-avatars/compact/mii_school-4721bb7ddb.webp",
+    "artPath": "/art/chat-avatars/compact/mii_school-4721bb7ddb.webp"
+  },
+  {
+    "key": "mikie_ast",
+    "roleName": "冈峰美纪惠",
+    "variant": "ast",
+    "relFile": "chat-avatars/compact/mikie_ast-a6bea9a748.webp",
+    "artPath": "/art/chat-avatars/compact/mikie_ast-a6bea9a748.webp"
+  },
+  {
+    "key": "nibecol_paper",
+    "roleName": "nibecol_paper",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/nibecol_paper-b6e3e3e292.webp",
+    "artPath": "/art/chat-avatars/compact/nibecol_paper-b6e3e3e292.webp"
+  },
+  {
+    "key": "phantom",
+    "roleName": "幻影",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/phantom-57a3b94a01.webp",
+    "artPath": "/art/chat-avatars/compact/phantom-57a3b94a01.webp"
+  },
+  {
+    "key": "reine_coat",
+    "roleName": "村雨令音",
+    "variant": "coat",
+    "relFile": "chat-avatars/compact/reine_coat-609dfd0b4b.webp",
+    "artPath": "/art/chat-avatars/compact/reine_coat-609dfd0b4b.webp"
+  },
+  {
+    "key": "reine_officer",
+    "roleName": "村雨令音",
+    "variant": "officer",
+    "relFile": "chat-avatars/compact/reine_officer-e924bb3b04.webp",
+    "artPath": "/art/chat-avatars/compact/reine_officer-e924bb3b04.webp"
+  },
+  {
+    "key": "ryoko_ast",
+    "roleName": "ryoko_ast",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/ryoko_ast-a7edd7538e.webp",
+    "artPath": "/art/chat-avatars/compact/ryoko_ast-a7edd7538e.webp"
+  },
+  {
+    "key": "shido_combat",
+    "roleName": "五河士道",
+    "variant": "combat",
+    "relFile": "chat-avatars/compact/shido_combat-e868645698.webp",
+    "artPath": "/art/chat-avatars/compact/shido_combat-e868645698.webp"
+  },
+  {
+    "key": "shido_summer",
+    "roleName": "五河士道",
+    "variant": "summer",
+    "relFile": "chat-avatars/compact/shido_summer-fdbd5e33c9.webp",
+    "artPath": "/art/chat-avatars/compact/shido_summer-fdbd5e33c9.webp"
+  },
+  {
+    "key": "shido_winter",
+    "roleName": "五河士道",
+    "variant": "winter",
+    "relFile": "chat-avatars/compact/shido_winter-2f27093b69.webp",
+    "artPath": "/art/chat-avatars/compact/shido_winter-2f27093b69.webp"
+  },
+  {
+    "key": "shiori_school",
+    "roleName": "五河士织",
+    "variant": "school",
+    "relFile": "chat-avatars/compact/shiori_school-220b1a304a.webp",
+    "artPath": "/art/chat-avatars/compact/shiori_school-220b1a304a.webp"
+  },
+  {
+    "key": "tamae_daily",
+    "roleName": "tamae_daily",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/tamae_daily-8e9dd8f521.webp",
+    "artPath": "/art/chat-avatars/compact/tamae_daily-8e9dd8f521.webp"
+  },
+  {
+    "key": "tonomachi_school",
+    "roleName": "殿町宏人",
+    "variant": "school",
+    "relFile": "chat-avatars/compact/tonomachi_school-ef1e2b5c5d.webp",
+    "artPath": "/art/chat-avatars/compact/tonomachi_school-ef1e2b5c5d.webp"
+  },
+  {
+    "key": "westcott_demon",
+    "roleName": "维斯考特",
+    "variant": "demon",
+    "relFile": "chat-avatars/compact/westcott_demon-ba27fef1e0.webp",
+    "artPath": "/art/chat-avatars/compact/westcott_demon-ba27fef1e0.webp"
+  },
+  {
+    "key": "white_queen",
+    "roleName": "白之女王",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/white_queen-5c1fe93317.webp",
+    "artPath": "/art/chat-avatars/compact/white_queen-5c1fe93317.webp"
+  },
+  {
+    "key": "woodman_chairman",
+    "roleName": "艾略特·伍德曼",
+    "variant": "chairman",
+    "relFile": "chat-avatars/compact/woodman_chairman-c16cc9ba30.webp",
+    "artPath": "/art/chat-avatars/compact/woodman_chairman-c16cc9ba30.webp"
+  },
+  {
+    "key": "woodman_odin",
+    "roleName": "艾略特·伍德曼",
+    "variant": "odin",
+    "relFile": "chat-avatars/compact/woodman_odin-319518562d.webp",
+    "artPath": "/art/chat-avatars/compact/woodman_odin-319518562d.webp"
+  },
+  {
+    "key": "woodman_wodan",
+    "roleName": "艾略特·伍德曼",
+    "variant": "wodan",
+    "relFile": "chat-avatars/compact/woodman_wodan-43ae423b07.webp",
+    "artPath": "/art/chat-avatars/compact/woodman_wodan-43ae423b07.webp"
+  },
+  {
+    "key": "yoshinon",
+    "roleName": "四糸奈",
+    "variant": "默认",
+    "relFile": "chat-avatars/compact/yoshinon-d5c9993edd.webp",
+    "artPath": "/art/chat-avatars/compact/yoshinon-d5c9993edd.webp"
   }
 ];
 export const BUILTIN_CGS = [
+  {
+    "id": "kurumi.CG-01",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-01",
+    "kind": "cg",
+    "title": "食时之城",
+    "stageMin": "陌生",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-02",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-02",
+    "kind": "cg",
+    "title": "放学后的保密手势",
+    "stageMin": "相识",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-03",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-03",
+    "kind": "cg",
+    "title": "天台枪口",
+    "stageMin": "戒备",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-04",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-04",
+    "kind": "cg",
+    "title": "天台余烬之吻",
+    "stageMin": "相识",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-05",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-05",
+    "kind": "cg",
+    "title": "夜馆红茶局",
+    "stageMin": "相识",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-06",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-06",
+    "kind": "cg",
+    "title": "花窗下的绯色花嫁",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-07",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-07",
+    "kind": "cg",
+    "title": "七夕竹笺",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-08",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-08",
+    "kind": "cg",
+    "title": "猫咖现行犯",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-09",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-09",
+    "kind": "cg",
+    "title": "午休天台捉弄",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-10",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-10",
+    "kind": "cg",
+    "title": "雪晨玄关候约",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-11",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-11",
+    "kind": "cg",
+    "title": "五年前的眼罩信使",
+    "stageMin": "相识",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-12",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-12",
+    "kind": "cg",
+    "title": "雪夜长椅休战",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-13",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-13",
+    "kind": "cg",
+    "title": "二百零四次轮回",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-14",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-14",
+    "kind": "cg",
+    "title": "双结晶全知圣装",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-15",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-15",
+    "kind": "cg",
+    "title": "破晓托付之吻",
+    "stageMin": "告白",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-16",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-16",
+    "kind": "cg",
+    "title": "晴空阳伞下的人间双眸",
+    "stageMin": "告白",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-17",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-17",
+    "kind": "cg",
+    "title": "侦探社午后邀弈",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-18",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-18",
+    "kind": "cg",
+    "title": "旧铁盒里的黑历史",
+    "stageMin": "心动",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.CG-19",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-19",
+    "kind": "cg",
+    "title": "炉火微醺夜宴",
+    "stageMin": "告白",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.CG-20",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-20",
+    "kind": "cg",
+    "title": "卸下从容的烛夜",
+    "stageMin": "恋人",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.CG-21",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-21",
+    "kind": "cg",
+    "title": "红黑蕾丝沉沦夜",
+    "stageMin": "恋人",
+    "rating": "nsfw"
+  },
+  {
+    "id": "kurumi.CG-22",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "CG-22",
+    "kind": "cg",
+    "title": "晨光丝袍早安",
+    "stageMin": "恋人",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.SP-01",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-01",
+    "kind": "sp",
+    "title": "午后茶席打卡",
+    "stageMin": "相识",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.SP-02",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-02",
+    "kind": "sp",
+    "title": "后巷投喂三花猫",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.SP-03",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-03",
+    "kind": "sp",
+    "title": "暮色站前赴约",
+    "stageMin": "熟络",
+    "rating": "safe"
+  },
+  {
+    "id": "kurumi.SP-04",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-04",
+    "kind": "sp",
+    "title": "试衣间黑红泳装照",
+    "stageMin": "心动",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.SP-05",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-05",
+    "kind": "sp",
+    "title": "平安夜侧马尾惊喜",
+    "stageMin": "心动",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.SP-06",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-06",
+    "kind": "sp",
+    "title": "月白睡裙晚安照",
+    "stageMin": "告白",
+    "rating": "ecchi"
+  },
+  {
+    "id": "kurumi.SP-07",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-07",
+    "kind": "sp",
+    "title": "浴后湿发私房照",
+    "stageMin": "恋人",
+    "rating": "nsfw"
+  },
+  {
+    "id": "kurumi.SP-08",
+    "roleKey": "kurumi",
+    "roleName": "时崎狂三",
+    "sceneId": "SP-08",
+    "kind": "sp",
+    "title": "破晓枕畔怼脸照",
+    "stageMin": "恋人",
+    "rating": "nsfw"
+  },
   {
     "id": "origami.CG-01",
     "roleKey": "origami",

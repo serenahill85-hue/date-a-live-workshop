@@ -43,8 +43,14 @@
       var key = raw.slice(7);
       var all = (win.DALOpeningCatalog && win.DALOpeningCatalog.ALL_SPIRIT_AVATAR_PRESETS) || [];
       for (var i = 0; i < all.length; i++) {
-        if (all[i].key === key || all[i].id === raw) {
-          var url = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/' + all[i].file;
+        var row = all[i];
+        if (Array.isArray(row)) {
+          if (row[0] === raw || row[0] === key) {
+            var tUrl = row[2];
+            return (win.__DAL_ART_URL__ && win.__DAL_ART_URL__(tUrl)) || tUrl;
+          }
+        } else if (row && (row.key === key || row.id === raw)) {
+          var url = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/' + row.file;
           return (win.__DAL_ART_URL__ && win.__DAL_ART_URL__(url)) || url;
         }
       }
@@ -802,11 +808,11 @@
       var p2MenuBtn = doc.querySelector('[data-p2-menu="characters"]');
       if (p2MenuBtn) {
         p2MenuBtn.addEventListener('click', function () {
-          setTimeout(syncP2WorkshopUI, 40);
+          win.setTimeout(syncP2WorkshopUI, 40);
         });
       }
 
-      setTimeout(syncP2WorkshopUI, 50);
+      win.setTimeout(syncP2WorkshopUI, 50);
     },
   };
 })();
