@@ -10,7 +10,7 @@ import { fail, sha256Buf } from './util.js';
 
 export const HASH64 = /^[0-9a-f]{64}$/;
 export const MAX_AVATAR_BYTES = 256 * 1024;
-export const MAX_CG_BYTES = 2 * 1024 * 1024;
+export const MAX_CG_BYTES = 3 * 1024 * 1024;
 
 const dirOf = dataDir => join(dataDir, 'images');
 const fileOf = (dataDir, hash) => join(dirOf(dataDir), hash.slice(0, 2), `${hash}.webp`);
@@ -136,8 +136,9 @@ export async function storeUploadedImage(config, buf, kind = 'avatar') {
       const out = join(dir, 'out.webp');
       await writeFile(src, buf);
       const [cmd, ...pre] = config.cwebp;
+      const quality = kind === 'avatar' ? '84' : '88';
       const resizeArgs = kind === 'avatar' ? ['-resize', '256', '256'] : [];
-      await runExec(cmd, [...pre, '-quiet', '-q', '84', '-m', '4', '-metadata', 'none', ...resizeArgs, src, '-o', out], 20_000).catch(() => {
+      await runExec(cmd, [...pre, '-quiet', '-q', quality, '-m', '4', '-metadata', 'none', ...resizeArgs, src, '-o', out], 20_000).catch(() => {
         fail(400, 'bad-image', '图片格式无法解析，请换一张 JPG / PNG / WebP 重试');
       });
       const webp = await readFile(out);

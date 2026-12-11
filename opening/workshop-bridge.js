@@ -236,9 +236,17 @@
         titleWrap.appendChild(subRow);
       }
 
+      var otaPendingLabel = '';
       function refreshCoverBadge() {
         var badge = doc.getElementById('wsCoverBadge');
         if (!badge) return;
+        if (otaPendingLabel) {
+          badge.textContent = '热更';
+          badge.title = '发现官方热更新 ' + otaPendingLabel;
+          badge.hidden = false;
+          return;
+        }
+        badge.title = '';
         var libCount = readSpiritLibrary().length;
         if (libCount > 0) {
           badge.textContent = String(libCount);
@@ -248,8 +256,22 @@
         }
       }
 
+      function probeCoverOta() {
+        var hb = getHostBridge(win);
+        if (!hb || typeof hb.checkOta !== 'function') return;
+        Promise.resolve()
+          .then(function () {
+            return hb.checkOta();
+          })
+          .then(function (res) {
+            otaPendingLabel = res && res.hasUpdate && res.current ? String(res.current.label || res.current.cardVersion || '新版') : '';
+            refreshCoverBadge();
+          })
+          .catch(function () {});
+      }
+
       doc.getElementById('btnOpenWorkshop').addEventListener('click', function () {
-        openWorkshopUI();
+        openWorkshopUI(otaPendingLabel ? { path: '/imports' } : {});
       });
 
       // --- 2. 挂载跨聊天「读取存档」弹窗与 P7「保存存档 / 发布到工坊」 ---
@@ -790,14 +812,20 @@
       win.addEventListener('dal-workshop-changed', scheduleSyncP2);
       function onSyncMessage(ev) {
         if (ev.data && ev.data.ns === 'dal-workshop-sync') {
+          if (ev.data.detail && (ev.data.detail.scope === 'ota' || ev.data.detail.scope === 'ota-rollback')) {
+            otaPendingLabel = '';
+            probeCoverOta();
+          }
           scheduleSyncP2();
         }
       }
       win.addEventListener('message', onSyncMessage);
+      var otaProbeTimer = win.setTimeout(probeCoverOta, 1600);
       win.addEventListener(
         'pagehide',
         function () {
           if (syncTimer) win.clearTimeout(syncTimer);
+          if (otaProbeTimer) win.clearTimeout(otaProbeTimer);
           win.removeEventListener('dal-workshop-changed', scheduleSyncP2);
           win.removeEventListener('message', onSyncMessage);
         },

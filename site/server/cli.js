@@ -21,18 +21,19 @@ if (cmd === 'users') {
   audit(db, 'cli', 'user.promote', id);
   console.log(`✅ 已将用户 ${id} 设为站长`);
 } else if (cmd === 'update-original') {
-  const [cardPath, label = 'v1.6.0'] = args;
-  if (!cardPath) throw new Error('用法: npm run cli -- update-original <card.json> [版本号标签]');
+  const [cardPath, label, note = ''] = args;
+  if (!cardPath) throw new Error('用法: npm run cli -- update-original <card.json> [版本号标签] [更新说明]');
   const card = JSON.parse(readFileSync(resolve(cardPath), 'utf8'));
   const res = importOriginal(db, {
     cardId: config.cardId,
     cardName: config.cardName,
     label,
+    note,
     card,
     dataDir: config.dataDir,
   });
-  audit(db, 'cli', 'original.import', String(res.originalId), label);
-  console.log(`✅ 原版基准已导入 (#${res.originalId} ${label})：`, res.counts);
+  audit(db, 'cli', 'original.import', String(res.originalId), res.label);
+  console.log(`✅ 原版基准已导入 (#${res.originalId} ${res.label})：`, res.counts);
 } else if (cmd === 'backup') {
   const dest = resolve(args[0] || join(config.dataDir, 'backups', `backup-${Date.now()}.db`));
   db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}'`);

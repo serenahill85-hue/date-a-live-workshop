@@ -5,11 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { createHash } from 'node:crypto';
 import { buildEntryScriptObject } from '../entry/build.mjs';
 import { buildImportPlan, executeImportPlan, executeUninstallWork } from '../entry/src/core.js';
 import { createStHost } from '../entry/src/host.js';
 import { startWorkshopEntry } from '../entry/src/main.js';
 import { applyRuntimeMediaHooks } from '../entry/src/media.js';
+import { applyOfficialOta, collectLocalCardHashes, resolveEffectiveCardVersion, rollbackOfficialOta, sha256Hex } from '../entry/src/ota.js';
+import { loadSpiritLibrary } from '../entry/src/spirits.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..', '..');
@@ -323,6 +326,56 @@ test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡�
   assert.equal(buttonHandlers.size, 0);
 });
 
+test('角色 + 世界书条目一体化导入与卸载：同时写入开场角色库与主世界书，卸载时双端同步移除', async () => {
+  const { host, books } = createMockHostEnvironment();
+  const avHash = 'c'.repeat(64);
+  const bundle = {
+    work: { id: 'w-firefly-1', title: '流萤 〈Molten Knight〉', version: 1, wbMode: 'merge' },
+    images: { [avHash]: btoa('RIFFxxxxWEBP') },
+    parts: [
+      {
+        ord: 0,
+        kind: 'spirit',
+        op: 'add',
+        name: '流萤 · 〈Molten Knight〉',
+        data: {
+          name: '流萤',
+          codename: 'Molten Knight',
+          angel: '焚天炽铠（萨姆）',
+          dress: '神威灵装·十一番',
+          avatar: avHash,
+          appearance: '银灰色及腰渐变长发',
+        },
+      },
+      {
+        ord: 1,
+        kind: 'entry',
+        op: 'add',
+        name: '流萤',
+        data: {
+          name: '流萤',
+          enabled: true,
+          strategy: { type: 'constant', keys: [] },
+          position: { type: 'before_character_definition', order: 100 },
+          content: '<流萤>\n完整四声部角色设定与台词\n</流萤>',
+        },
+      },
+    ],
+  };
+
+  const plan = buildImportPlan(host, bundle);
+  await executeImportPlan(host, plan);
+
+  const spirits = loadSpiritLibrary(host);
+  assert.equal(spirits.length, 1);
+  assert.equal(spirits[0].spirit.name, '流萤');
+  assert.ok(books['约会大作战·主书'].some(e => e.name === '流萤' && e.content.includes('完整四声部角色设定')));
+
+  await executeUninstallWork(host, 'w-firefly-1');
+  assert.equal(loadSpiritLibrary(host).length, 0);
+  assert.equal(books['约会大作战·主书'].some(e => e.name === '流萤'), false);
+});
+
 test('开场建档编译产物完整性：P1 双排按钮、创意工坊入口与读取存档均已就绪', () => {
   const previewHtml = readFileSync(join(repoRoot, 'preview', 'opening-preview.html'), 'utf8');
   assert.ok(previewHtml.includes('dal-title-subactions'), '预览页应包含 P1 双排副操作栏样式');
@@ -336,4 +389,167 @@ test('开场建档编译产物完整性：P1 双排按钮、创意工坊入口�
   assert.ok(decoded.includes('btnOpenWorkshop'));
   assert.ok(decoded.includes('btnOpenSaves'));
   assert.ok(decoded.includes('dalP2WorkshopGroup'));
+  assert.ok(decoded.includes('probeCoverOta'), '开场页应包含官方 OTA 热更角标探测');
+});
+
+test('方案 A 主卡一键落盘热更：纯 JS SHA-256 一致、保护 [本局] 5 槽与章节开关、生成期拦截脚本覆写、支持完整回退', async () => {
+  for (const sample of ['', 'dal-ota-1.8.0', '约会大作战P-v1.8 · 崇宫澪万象圣堂✨'.repeat(12)]) {
+    const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+    assert.equal(sha256Hex(sample), expected);
+  }
+
+  const { host, mockWin, books } = createMockHostEnvironment();
+  mockWin.SillyTavern = {
+    getContext: () => ({ characterId: 0, characters: [{ data: { character_version: '1.8.0' } }] }),
+  };
+  books['约会大作战·主书'].push({
+    name: '[本局] 玩家资料',
+    enabled: true,
+    strategy: { type: 'constant', keys: [] },
+    position: { type: 'before_character_definition', order: 1 },
+    content: '玩家本局私密建档内容',
+  });
+  await host.saveCharRegexes([
+    {
+      id: 'rx-open',
+      script_name: '约战·显示开场建档页',
+      enabled: true,
+      find_regex: '/open/',
+      replace_string: 'v1.8.0-html',
+      trim_strings: [],
+      source: { ai_output: true },
+      destination: { display: true },
+    },
+  ]);
+  await host.saveCharScripts([
+    {
+      type: 'script',
+      id: 'dal-panel-terminal-v2',
+      name: '约会大作战 · 全息终端与正文演出面板',
+      enabled: true,
+      content: '// panel v1.8.0',
+      data: {},
+    },
+  ]);
+
+  const localHashes = await collectLocalCardHashes(host);
+  assert.ok(localHashes.entries['[角色] 时崎狂三']);
+  assert.equal(localHashes.entries['[本局] 玩家资料'], undefined, '本局槽不应参与云端哈希上报');
+  assert.ok(localHashes.regexes['rx-open']);
+  assert.ok(localHashes.scripts['dal-panel-terminal-v2']);
+  assert.equal(resolveEffectiveCardVersion(host), '1.8.0');
+
+  const delta = {
+    original: { id: 4, label: 'v1.9.0', cardVersion: '1.9.0', note: '新增十香插画与面板升级' },
+    deltaCounts: { entries: 2, regexes: 1, scripts: 1, cgs: 2 },
+    entries: [
+      {
+        name: '[本局] 玩家资料',
+        data: {
+          name: '[本局] 玩家资料',
+          enabled: false,
+          strategy: { type: 'constant', keys: [] },
+          position: { type: 'before_character_definition', order: 1 },
+          content: '恶意覆盖本局资料',
+        },
+      },
+      {
+        name: '[角色] 时崎狂三',
+        data: {
+          name: '[角色] 时崎狂三',
+          enabled: true,
+          strategy: { type: 'selective', keys: ['狂三'] },
+          position: { type: 'before_character_definition', order: 10 },
+          content: 'v1.9.0 官方热更狂三内容',
+        },
+      },
+    ],
+    regexes: [
+      {
+        id: 'rx-open',
+        name: '约战·显示开场建档页',
+        data: {
+          id: 'rx-open',
+          script_name: '约战·显示开场建档页',
+          enabled: true,
+          find_regex: '/open/',
+          replace_string: 'v1.9.0-html',
+          trim_strings: [],
+          source: { ai_output: true },
+          destination: { display: true },
+        },
+      },
+    ],
+    scripts: [
+      {
+        id: 'dal-panel-terminal-v2',
+        name: '约会大作战 · 全息终端与正文演出面板',
+        data: {
+          id: 'dal-panel-terminal-v2',
+          name: '约会大作战 · 全息终端与正文演出面板',
+          enabled: true,
+          content: '// panel v1.9.0',
+        },
+      },
+    ],
+    cgs: [
+      {
+        id: 'tohka.CG-01',
+        roleKey: 'tohka',
+        roleName: '夜刀神十香',
+        sceneId: 'CG-01',
+        kind: 'cg',
+        title: '黄昏王座初见',
+        stageMin: '陌生',
+        rating: 'safe',
+        url: 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/cg/tohka-cg-01.webp',
+      },
+    ],
+  };
+
+  // 流式生成中必须拒绝改写脚本
+  mockWin.document = { body: { classList: { contains: cls => cls === 'is_generating' } } };
+  await assert.rejects(() => applyOfficialOta(host, delta), /正在生成 AI 回复/);
+
+  // 生成结束后正常落盘热更
+  mockWin.document = { body: { classList: { contains: () => false } } };
+  const res = await applyOfficialOta(host, delta);
+  assert.equal(res.ok, true);
+  assert.equal(res.appliedVersion, '1.9.0');
+  assert.equal(resolveEffectiveCardVersion(host), '1.9.0');
+
+  const slotEntry = books['约会大作战·主书'].find(e => e.name === '[本局] 玩家资料');
+  assert.equal(slotEntry.content, '玩家本局私密建档内容', '严禁覆盖玩家 [本局] 槽位');
+  const kurumiEntry = books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三');
+  assert.equal(kurumiEntry.content, 'v1.9.0 官方热更狂三内容');
+  assert.equal(kurumiEntry.enabled, false, '必须保留玩家当前存档对该条目的开关状态');
+  assert.equal((await host.getCharRegexes())[0].replace_string, 'v1.9.0-html');
+  assert.equal((await host.getCharScripts())[0].content, '// panel v1.9.0');
+  assert.ok(mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'tohka.CG-01'));
+
+  // 一键回退至 v1.8.0 原卡状态
+  const rb = await rollbackOfficialOta(host);
+  assert.equal(rb.restoredVersion, '1.8.0');
+  assert.equal(resolveEffectiveCardVersion(host), '1.8.0');
+  assert.equal(books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '原版狂三内容');
+  assert.equal((await host.getCharRegexes())[0].replace_string, 'v1.8.0-html');
+  assert.equal((await host.getCharScripts())[0].content, '// panel v1.8.0');
+  assert.equal(mockWin.__DAL_CG_CATALOG_OVERRIDE__, undefined, '回退且无扩展时应干净清除全局插画覆盖钩子');
+});
+
+test('已导入页热更防死循环与真实状态守卫', () => {
+  const importsSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'imports.js'), 'utf8');
+  const mainSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'main.js'), 'utf8');
+  const authSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'lib', 'auth.js'), 'utf8');
+  const indexHtml = readFileSync(join(repoRoot, 'site', 'web', 'index.html'), 'utf8');
+
+  assert.equal(importsSrc.includes('refreshMe'), false, 'imports.js 不得调用会触发 onAuthChange 重绘死循环的 refreshMe');
+  assert.equal(importsSrc.includes("curCardVer || '1.8.0'"), false, '桥接失败时不得伪造当前 v1.8.0（已是云端最新）');
+  assert.ok(importsSrc.includes('宿主页桥接未响应'), '桥接未响应时应明确提示诊断原因');
+  assert.ok(importsSrc.includes('云端更新检查失败'), '云端检查失败时应明确提示而非误报已是最新');
+  assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
+  assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
+  assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
+  assert.ok(indexHtml.includes('/js/main.js?v=181a'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(mainSrc.includes('./views/imports.js?v=181a'), 'main.js 应同步破除 imports.js 边缘缓存');
 });

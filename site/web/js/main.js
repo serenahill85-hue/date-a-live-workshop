@@ -6,7 +6,7 @@ import { callHost, embedded } from './lib/bridge.js';
 import { buildHref, currentRoute, navigate, onRouteChange } from './lib/router.js';
 import { renderAdmin } from './views/admin.js';
 import { renderHome } from './views/home.js';
-import { renderImports } from './views/imports.js';
+import { renderImports } from './views/imports.js?v=181a';
 import { renderOriginal } from './views/original.js';
 import { renderStudio } from './views/studio.js';
 import { renderWork } from './views/work.js';
@@ -44,19 +44,43 @@ const SPIRIT_RIBBON_LIST = RIBBON_ORDER.map(fullName => {
 const appCtx = {
   stats: null,
   hostStatus: null,
+  hostError: '',
+  otaStatus: null,
+  otaError: '',
+  renderChrome: () => renderChrome(),
   async refreshStats() {
     appCtx.stats = await api('/api/stats').catch(() => null);
   },
   async refreshHostStatus() {
     if (!embedded) return null;
+    appCtx.hostError = '';
+    appCtx.otaError = '';
+    let res = null;
     try {
-      const res = await callHost('status', {}, 6000);
+      res = await callHost('status', {}, 6000);
       appCtx.hostStatus = res || null;
       authState.bridge = res || null;
-      return res;
-    } catch {
-      return null;
+    } catch (err) {
+      appCtx.hostStatus = null;
+      appCtx.hostError = err?.message || '宿主桥接未响应';
     }
+    const cardVer = res?.cardVer || '';
+    if (cardVer) {
+      try {
+        const r = await fetch(`/api/originals/ota-check?cardVer=${encodeURIComponent(cardVer)}&_t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.message || `检查更新失败 (${r.status})`);
+        appCtx.otaStatus = data;
+      } catch (err) {
+        appCtx.otaStatus = null;
+        appCtx.otaError = err?.message || '无法连接云端更新服务';
+      }
+    } else {
+      appCtx.otaStatus = null;
+    }
+    return res;
   },
 };
 
@@ -104,7 +128,13 @@ function renderChrome() {
             `<a data-nav href="${esc(buildHref('/', { section: sec }))}" class="${isHome && activeSection === sec ? 'is-active' : ''}">${esc(SECTION_LABEL[sec])}</a>`,
         ).join('')}
         <a data-nav href="${esc(buildHref('/imports'))}" class="${pathname === '/imports' ? 'is-active' : ''}">
-          ${embedded ? '已导入' : '我的'}${installedCount ? `<span class="ws-nav-pill-cnt">${installedCount}</span>` : ''}
+          ${embedded ? '已导入' : '我的'}${
+            appCtx.otaStatus?.hasUpdate
+              ? `<span class="ws-nav-pill-cnt" style="background:var(--warn);color:#fff" title="发现官方主卡热更新">热更</span>`
+              : installedCount
+                ? `<span class="ws-nav-pill-cnt">${installedCount}</span>`
+                : ''
+          }
         </a>
         <a data-nav href="${esc(buildHref('/original'))}" class="${pathname === '/original' ? 'is-active' : ''}">原版</a>
         ${user?.role === 'admin' ? `<a data-nav href="${esc(buildHref('/admin'))}" class="${pathname === '/admin' ? 'is-active' : ''}">后台</a>` : ''}
@@ -186,7 +216,11 @@ function renderChrome() {
   });
 }
 
+let routeSeq = 0;
+
 async function dispatchRoute() {
+  const mySeq = ++routeSeq;
+  appCtx.isRouteStale = () => mySeq !== routeSeq;
   renderChrome();
   const view = $('#view');
   const { pathname, query } = currentRoute();

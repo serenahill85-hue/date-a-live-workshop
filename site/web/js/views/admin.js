@@ -27,12 +27,13 @@ export async function renderAdmin(container) {
       </section>
 
       <section class="ws-panel">
-        <div style="font-weight:600;font-size:15px">原版底卡基准（当前：${esc(data.currentOriginal?.label || '未导入')}）</div>
+        <div style="font-weight:600;font-size:15px">原版底卡基准与云端 OTA 热更推送（当前：${esc(data.currentOriginal?.label || '未导入')}）</div>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
-          <input id="origLabelInp" class="ws-input" style="max-width:200px" placeholder="版本号，如 v1.7.0" value="v1.6.1">
-          <label class="btn" style="cursor:pointer;margin:0">
+          <input id="origLabelInp" class="ws-input" style="max-width:160px" aria-label="发布版本标签" placeholder="留空使用卡内版本">
+          <input id="origNoteInp" class="ws-input" style="flex:1;min-width:220px" placeholder="热更说明（选填，玩家卡内更新可见，如：新增十香30张插画）" value="${esc(data.currentOriginal?.note || '')}">
+          <label class="btn primary" style="cursor:pointer;margin:0">
             <input type="file" id="origCardFile" accept=".json,.png" hidden>
-            <span>上传新版原卡 JSON/PNG 自动建索引</span>
+            <span>上传新版原卡发布热更</span>
           </label>
         </div>
       </section>
@@ -104,15 +105,20 @@ export async function renderAdmin(container) {
     const f = e.target.files?.[0];
     if (!f) return;
     try {
-      const label = $('#origLabelInp', container).value.trim() || f.name;
+      const label = $('#origLabelInp', container).value.trim();
+      const note = $('#origNoteInp', container)?.value.trim() || '';
       const buf = await f.arrayBuffer();
       const res = await api('/api/admin/originals', {
         method: 'POST',
         body: buf,
         rawBody: true,
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Label': encodeURIComponent(label) },
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Label': encodeURIComponent(label),
+          'X-Note': encodeURIComponent(note),
+        },
       });
-      toast(`已导入原版基准 ${label}（共 ${res.partCount} 项索引）`);
+      toast(`已发布原版热更基准 ${res.label}（共 ${res.partCount} 项索引）`);
       await renderAdmin(container);
     } catch (err) {
       toast(err.message, 'error');

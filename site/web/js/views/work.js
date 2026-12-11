@@ -88,6 +88,15 @@ export async function renderWork(container, workId, appCtx) {
       ${coreTouched ? `<div class="ws-notice warn">此作品会修改原卡核心规则或内置脚本，导入时将自动为你备份原内容，卸载可一键还原。</div>` : ''}
       ${remoteUrls.length ? `<div class="ws-notice danger">此作品包含外部网络地址：${esc(remoteUrls.slice(0, 3).join('、'))}</div>` : ''}
 
+      ${
+        typeof work.cover === 'string' &&
+        work.cover.startsWith('/api/images/') &&
+        (!spirits.length || work.cover !== `/api/images/${String(spirits[0]?.data?.avatar || '').toLowerCase()}.webp`) &&
+        !artParts.some(p => `/api/images/${p.data?.image}.webp` === work.cover)
+          ? `<div class="ws-detail-poster"><img src="${esc(work.cover)}" alt="${esc(work.title)} 封面海报"></div>`
+          : ''
+      }
+
       ${work.intro ? `<div class="ws-panel" style="white-space:pre-wrap;color:var(--ink-2);line-height:1.65">${esc(work.intro)}</div>` : ''}
 
       ${spirits.map(p => renderSpiritDossier(p.data, work.cover)).join('')}

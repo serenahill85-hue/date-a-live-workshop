@@ -125,17 +125,19 @@ export function adminRoutes(router, { db, config }) {
 
   router.post('/api/admin/originals', async ctx => {
     const admin = requireAdmin(ctx);
-    const label = decodeURIComponent(String(ctx.req.headers['x-label'] || '新版原版')).slice(0, 60);
+    const label = cleanLine(decodeURIComponent(String(ctx.req.headers['x-label'] || '')), 60);
+    const note = cleanLine(decodeURIComponent(String(ctx.req.headers['x-note'] || '')), 300);
     const buf = await ctx.raw(config.maxUploadCeilingMb * 1024 * 1024);
     const card = cardJsonFromPng(buf) ?? JSON.parse(buf.toString('utf8'));
     const res = importOriginal(db, {
       cardId: config.cardId,
       cardName: config.cardName,
       label,
+      note,
       card,
       dataDir: config.dataDir,
     });
-    audit(db, admin.id, 'original.import', String(res.originalId), label);
+    audit(db, admin.id, 'original.import', String(res.originalId), res.label);
     return res;
   });
 }

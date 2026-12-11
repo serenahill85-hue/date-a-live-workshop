@@ -1,13 +1,28 @@
 // 已导入与我的作品管理：在酒馆内支持换新卡后一键补齐重装、版本检查与单品卸载；登录后查看我的发布与点赞。
 import { $, $$, esc, icon, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { authState, openLoginDialog, logout, refreshMe } from '../lib/auth.js';
+import { authState, openLoginDialog, logout } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
 import { buildHref } from '../lib/router.js';
 
-export async function renderImports(container, appCtx) {
-  await appCtx.refreshHostStatus();
-  if (authState.user) await refreshMe();
+async function syncMeSilently() {
+  if (!authState.user) return;
+  try {
+    const res = await api('/api/me');
+    authState.user = res.user || null;
+    authState.works = res.works || [];
+    authState.likes = res.likes || [];
+  } catch {}
+}
+
+export async function renderImports(container, appCtx, { skipRefresh = false } = {}) {
+  if (!skipRefresh) {
+    await appCtx.refreshHostStatus();
+    if (appCtx.isRouteStale?.()) return;
+    appCtx.renderChrome?.();
+  }
+  if (authState.user) await syncMeSilently();
+  if (appCtx.isRouteStale?.()) return;
 
   const installedObj = appCtx.hostStatus?.installed || {};
   const installedList = Object.values(installedObj);
@@ -25,15 +40,74 @@ export async function renderImports(container, appCtx) {
   }
 
   const cardUpgraded = appCtx.hostStatus?.cardMismatch === true;
+  const hasHost = Boolean(appCtx.hostStatus);
+  const curCardVer = appCtx.hostStatus?.cardVer || '';
+  const supportsOta = Boolean(appCtx.hostStatus && Object.hasOwn(appCtx.hostStatus, 'baseCardVer'));
+  const otaApplied = appCtx.hostStatus?.ota || null;
+  const otaCheck = appCtx.otaStatus || null;
+  const hasOtaUpdate = Boolean(otaCheck?.hasUpdate && otaCheck?.current);
+  const otaConfirmedLatest = Boolean(hasHost && otaCheck?.ok && !hasOtaUpdate);
+
+  let otaBadgeHtml = '';
+  let otaDescHtml = '';
+  let otaBtnHtml = '';
+  if (!hasHost) {
+    otaBadgeHtml = `<span style="color:var(--warn);font-size:12.5px;margin-left:8px">未能读取角色卡版本（宿主页桥接未响应）</span>`;
+    otaDescHtml = `原因：${esc(appCtx.hostError || '等待酒馆响应超时')}。请确认角色卡第 4 条脚本「约会大作战 · 创意工坊」已开启，或关闭工坊刷新酒馆页面后重试。`;
+    otaBtnHtml = `<button type="button" class="btn" id="btnCheckOta">重新检测</button>`;
+  } else if (!otaCheck) {
+    otaBadgeHtml = `<span style="color:var(--warn);font-size:12.5px;margin-left:8px">云端更新检查失败</span>`;
+    otaDescHtml = `当前角色卡 v${esc(curCardVer)}，检查云端更新失败（${esc(appCtx.otaError || '网络异常')}），请检查网络后重试。`;
+    otaBtnHtml = `<button type="button" class="btn" id="btnCheckOta">重试检查</button>`;
+  } else if (hasOtaUpdate && !supportsOta) {
+    otaBadgeHtml = `<span style="color:var(--warn);font-size:12.5px;margin-left:8px">发现新版本 ${esc(otaCheck.current.label)}（需先升级底卡）</span>`;
+    otaDescHtml = `当前角色卡为早期版本（v${esc(curCardVer)}），暂未内置一键热更脚本。请先导入最新版《${esc(otaCheck.current.cardName || '约会大作战')}》角色卡，后续可在此更新。`;
+    otaBtnHtml = `<button type="button" class="btn" id="btnCheckOta">重新检测</button>`;
+  } else if (hasOtaUpdate) {
+    otaBadgeHtml = `<span style="color:var(--warn);font-size:12.5px;margin-left:8px">发现新版本 ${esc(otaCheck.current.label)}</span>`;
+    otaDescHtml = esc(
+      otaCheck.current.note ||
+        `可将当前主卡 v${curCardVer} 的脚本、世界书、正则与插画目录一键落盘热更至 ${otaCheck.current.label}，无需重导 PNG 卡，保留本局进度。`,
+    );
+    otaBtnHtml = `<button type="button" class="btn primary" id="btnApplyOta">一键热更至 ${esc(otaCheck.current.label)}</button><button type="button" class="btn" id="btnCheckOta">重新检查</button>`;
+  } else {
+    otaBadgeHtml = `<span style="color:var(--ink-3);font-size:12.5px;font-weight:400;margin-left:8px">当前 v${esc(curCardVer)}（${otaConfirmedLatest ? '已是云端最新' : '状态待确认'}）</span>`;
+    otaDescHtml = otaApplied?.appliedLabel
+      ? `已通过云端热更至 ${esc(otaApplied.appliedLabel)}（底卡原版本 v${esc(appCtx.hostStatus?.baseCardVer || curCardVer)}）。`
+      : '免重导 13MB PNG 角色卡，后续官方新增角色插画、设定修补与面板优化均可在此一键落盘热更。';
+    otaBtnHtml = `<button type="button" class="btn" id="btnCheckOta">检查云端更新</button>`;
+  }
 
   container.innerHTML = `
     <div class="ws-studio">
       ${
         embedded
-          ? `<section class="ws-panel">
+          ? `<section class="ws-panel" style="${hasOtaUpdate ? 'border-color:var(--accent)' : ''}">
               <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
                 <div>
-                  <div style="font-weight:600;font-size:15px">当前角色卡已导入 (${installedList.length})</div>
+                  <div style="font-weight:600;font-size:15px">
+                    官方主卡云端热更同步
+                    ${otaBadgeHtml}
+                  </div>
+                  <div style="font-size:12.5px;color:var(--ink-2);margin-top:4px">
+                    ${otaDescHtml}
+                  </div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
+                  ${otaBtnHtml}
+                  ${
+                    otaApplied?.canRollback
+                      ? `<button type="button" class="btn danger" id="btnRollbackOta">回退至 v${esc(otaApplied.prevVersion || appCtx.hostStatus?.baseCardVer || '')}</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </section>
+
+            <section class="ws-panel">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+                <div>
+                  <div style="font-weight:600;font-size:15px">当前角色卡已导入扩展 (${installedList.length})</div>
                   ${
                     cardUpgraded
                       ? `<div style="color:var(--warn);font-size:12.5px;margin-top:2px">检测到角色卡版本已更换，可一键把已导入的扩展重新写入新卡。</div>`
@@ -134,12 +208,66 @@ export async function renderImports(container, appCtx) {
 
   $('#btnLoginMe', container)?.addEventListener('click', async () => {
     await openLoginDialog();
-    await renderImports(container, appCtx);
   });
 
   $('#btnLogoutMe', container)?.addEventListener('click', async () => {
     await logout();
-    await renderImports(container, appCtx);
+  });
+
+  $('#btnCheckOta', container)?.addEventListener('click', async () => {
+    const btn = $('#btnCheckOta', container);
+    btn.disabled = true;
+    try {
+      await appCtx.refreshHostStatus();
+      appCtx.renderChrome?.();
+      if (!appCtx.hostStatus) {
+        toast(`未能连接角色卡：${appCtx.hostError || '宿主页桥接未响应'}`, 'error');
+      } else if (!appCtx.otaStatus) {
+        toast(`云端检查失败：${appCtx.otaError || '网络异常'}`, 'error');
+      } else if (appCtx.otaStatus.hasUpdate) {
+        toast(`发现官方新版本 ${appCtx.otaStatus.current?.label || ''}`);
+      } else {
+        toast(`当前主卡 v${appCtx.hostStatus.cardVer || curCardVer} 已是最新`);
+      }
+      await renderImports(container, appCtx, { skipRefresh: true });
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#btnApplyOta', container)?.addEventListener('click', async () => {
+    const btn = $('#btnApplyOta', container);
+    btn.disabled = true;
+    try {
+      const res = await callHost('applyOtaUpdate', {}, 60_000);
+      if (!res?.cancelled) {
+        const u = res?.updated || {};
+        toast(`已热更至 ${res.appliedLabel || res.appliedVersion}（世界书 ${u.entries || 0} · 正则 ${u.regexes || 0} · 脚本 ${u.scripts || 0}）`);
+        await renderImports(container, appCtx);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#btnRollbackOta', container)?.addEventListener('click', async () => {
+    const btn = $('#btnRollbackOta', container);
+    btn.disabled = true;
+    try {
+      const res = await callHost('rollbackOtaUpdate', {}, 30_000);
+      if (!res?.cancelled) {
+        toast(`已回退至 v${res?.restoredVersion || ''}`);
+        await renderImports(container, appCtx);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $('#btnReinstallAll', container)?.addEventListener('click', async () => {

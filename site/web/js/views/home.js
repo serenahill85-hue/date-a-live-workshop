@@ -126,9 +126,11 @@ export async function renderHome(container, state) {
     .map((w, idx) => {
       const vis = enrichWorkVisual(w);
       const inst = installedMap[w.id];
-      const kindLabel = SECTION_LABEL[w.section] || '作品';
+      const hasCompanionWb = w.section === 'spirit' && Array.isArray(w.kinds) && w.kinds.includes('entry');
+      const kindLabel = hasCompanionWb ? '角色 · 含世界书' : SECTION_LABEL[w.section] || '作品';
       const summary = w.summary || formatFallbackSummary(w);
       const href = buildHref(`/w/${encodeURIComponent(w.id)}`);
+      const isTransparentStandee = String(w.cover || '').startsWith('/art/opening-preview/');
 
       let badge = '';
       if (inst) {
@@ -145,9 +147,9 @@ export async function renderHome(container, state) {
       if (useHeroFirst && idx === 0) {
         return `
           <a data-nav href="${esc(href)}" class="ws-hero-card" style="--sp-c:${vis.color}">
-            <img class="ws-hero-bg" src="${esc(vis.heroBg)}" alt="" loading="eager">
+            <img class="ws-hero-bg" src="${esc(isTransparentStandee ? vis.heroBg : w.cover)}" style="${isTransparentStandee ? '' : 'object-position:center 22%;filter:brightness(0.84) saturate(1.04)'}" alt="" loading="eager">
             <div class="ws-hero-scrim"></div>
-            <img class="ws-hero-portrait" src="${esc(w.cover)}" alt="${esc(w.title)}" loading="eager">
+            ${isTransparentStandee ? `<img class="ws-hero-portrait" src="${esc(w.cover)}" alt="${esc(w.title)}" loading="eager">` : ''}
             ${badge}
             <div class="ws-hero-copy">
               <span class="ws-hero-sigil">◆ ${esc(vis.sigil)} · ${esc(kindLabel)}</span>

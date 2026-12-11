@@ -23,8 +23,11 @@ export function createApp(config, existingDb = null) {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
 
-    // 预检请求放行只读公共接口
-    if (req.method === 'OPTIONS' && (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/'))) {
+    // 预检请求放行只读公共接口与原版 OTA 热更接口
+    if (
+      req.method === 'OPTIONS' &&
+      (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/') || pathname.startsWith('/api/originals/'))
+    ) {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',

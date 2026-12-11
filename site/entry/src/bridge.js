@@ -1,5 +1,6 @@
 // 宿主侧 postMessage 安全路由：严格核验 e.origin === siteOrigin 且 e.source === iframe.contentWindow。
 import { buildImportPlan, executeImportPlan, executeUninstallWork } from './core.js';
+import { applyOfficialOta, checkOfficialOta, fetchOfficialOtaDelta, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
 import { inspectCardMismatch, loadLedger } from './store.js';
 
 export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft }) {
@@ -10,13 +11,67 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     if (action === 'status') {
       const ledger = loadLedger(host);
       const cardMismatch = await inspectCardMismatch(host, ledger);
+      const effectiveVer = resolveEffectiveCardVersion(host, ledger);
       return {
         version: 1,
-        cardVer: host.currentCardVersion(),
+        cardVer: effectiveVer,
+        baseCardVer: host.currentCardVersion(),
         cardMismatch,
         delegateOpen: host.isTauri,
         installed: ledger.installed || {},
+        ota: ledger.ota
+          ? {
+              appliedVersion: ledger.ota.appliedVersion,
+              appliedLabel: ledger.ota.appliedLabel,
+              prevVersion: ledger.ota.prevVersion,
+              appliedAt: ledger.ota.appliedAt,
+              canRollback: Boolean(ledger.ota.canRollback),
+            }
+          : null,
       };
+    }
+
+    if (action === 'checkOta') {
+      return checkOfficialOta(host, normalizedSiteOrigin);
+    }
+
+    if (action === 'applyOtaUpdate') {
+      const { delta } = await fetchOfficialOtaDelta(host, normalizedSiteOrigin);
+      const dc = delta?.deltaCounts || {};
+      const lines = [
+        `目标版本：${delta.original.label}（卡内版本 ${delta.original.cardVersion}）`,
+      ];
+      if (delta.original.note) lines.push(`更新说明：${delta.original.note}`);
+      const partsDesc = [];
+      if (dc.entries) partsDesc.push(`世界书 ${dc.entries} 条`);
+      if (dc.regexes) partsDesc.push(`局部正则 ${dc.regexes} 条`);
+      if (dc.scripts) partsDesc.push(`核心脚本 ${dc.scripts} 条`);
+      if (dc.cgs) partsDesc.push(`内置云端插画目录 ${dc.cgs} 项`);
+      lines.push(partsDesc.length ? `本次落盘变更：${partsDesc.join(' · ')}` : '组件哈希已一致，仅同步最新版本号与插画目录');
+      lines.push('严格保护 [本局] 5 槽与聊天变量，保留当前章节开关及已装工坊扩展，并自动建立可回退快照。');
+
+      const ok = await overlay.confirmArmed({
+        title: `确认热更主卡至 ${delta.original.label}`,
+        summaryLines: lines,
+        actionLabel: '立即落盘热更',
+      });
+      if (!ok) return { cancelled: true };
+      return applyOfficialOta(host, delta);
+    }
+
+    if (action === 'rollbackOtaUpdate') {
+      const ledger = loadLedger(host);
+      if (!ledger?.ota?.canRollback) throw new Error('当前没有可回退的主卡热更记录');
+      const ok = await overlay.confirmArmed({
+        title: `回退主卡热更（还原至 v${ledger.ota.prevVersion || host.currentCardVersion()}）`,
+        summaryLines: [
+          `将撤销 ${ledger.ota.appliedLabel || ledger.ota.appliedVersion} 的官方热更改动，恢复热更前的世界书、正则与脚本。`,
+          '你的聊天记录、本局 5 槽与已装第三方工坊作品不受影响。',
+        ],
+        actionLabel: '确认回退',
+      });
+      if (!ok) return { cancelled: true };
+      return rollbackOfficialOta(host);
     }
 
     if (action === 'takePublishDraft') {
@@ -105,19 +160,25 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
   }
 
   const onMessage = async e => {
-    if (e.source !== overlay.contentWindow) return;
+    if (!e.source || e.source !== overlay.contentWindow) return;
     if (e.origin !== normalizedSiteOrigin) return;
     const msg = e.data;
     if (!msg || msg.ns !== 'dal-workshop' || msg.dir !== 'req' || !msg.id) return;
 
+    // 酒馆助手在独立窗口执行脚本。用本次请求附带的端口回信，网页即可辨认这条回复。
+    const port = e.ports?.[0];
+    const reply = body => {
+      const response = { ns: 'dal-workshop', dir: 'res', id: msg.id, ...body };
+      if (port) port.postMessage(response);
+      else e.source.postMessage(response, normalizedSiteOrigin);
+    };
     try {
       const result = await handleAction(msg.action, msg.payload || {});
-      overlay.contentWindow?.postMessage({ ns: 'dal-workshop', dir: 'res', id: msg.id, ok: true, result }, normalizedSiteOrigin);
+      reply({ ok: true, result });
     } catch (err) {
-      overlay.contentWindow?.postMessage(
-        { ns: 'dal-workshop', dir: 'res', id: msg.id, ok: false, error: err?.message || '执行失败' },
-        normalizedSiteOrigin,
-      );
+      reply({ ok: false, error: err?.message || '执行失败' });
+    } finally {
+      port?.close();
     }
   };
 

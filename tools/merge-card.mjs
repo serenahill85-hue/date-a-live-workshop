@@ -20,9 +20,9 @@ function sha256File(path) {
 }
 
 export function mergeCard({ siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790' } = {}) {
-  const baseCardPath = join(repoRoot, '约会大作战P-v1.6.json');
   const metaPath = join(repoRoot, 'tools', 'base-meta.json');
   const baseMeta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  const baseCardPath = join(repoRoot, baseMeta.baseCardFile || '约会大作战P-v1.6.json');
 
   const actualBaseHash = sha256File(baseCardPath);
   if (actualBaseHash !== baseMeta.baseSha256) {
@@ -58,12 +58,14 @@ export function mergeCard({ siteOrigin = process.env.PUBLIC_ORIGIN || 'http://lo
   if (existIdx >= 0) scripts[existIdx] = entryScript;
   else scripts.push(entryScript);
 
-  d.character_version = '1.6.1-ws';
+  const baseVer = String(baseMeta.baseVersion || d.character_version || '1.7.0').replace(/-ws$/, '');
+  d.character_version = `${baseVer}-ws`;
 
   // 5. 使用 'wx' 排他标志先写入唯一临时文件，读回核验通过后原子替换目标文件
   const outDir = join(repoRoot, '完整卡');
   mkdirSync(outDir, { recursive: true });
-  const finalPath = join(outDir, '约会大作战P-v1.6_创意工坊版.json');
+  const verShort = baseVer.split('.').slice(0, 2).join('.');
+  const finalPath = join(outDir, `约会大作战P-v${verShort}_创意工坊版.json`);
   const tmpPath = join(outDir, `.tmp_${ process.pid }_${ Date.now() }.json`);
 
   const jsonBuf = Buffer.from(JSON.stringify(card, null, 2), 'utf8');

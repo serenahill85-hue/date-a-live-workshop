@@ -114,5 +114,6 @@ export function compareParsedUpload(index, parsed) {
     suggestedSummary: parsed.summary || '',
     unchangedSkipped,
     items,
+    parts: items,
   };
 }

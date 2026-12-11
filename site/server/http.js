@@ -84,7 +84,7 @@ export function serveStaticFile(res, rootDir, relPath, extraHeaders = {}) {
   if (!st.isFile()) return false;
   const ext = extname(full).toLowerCase();
   const mime = MIME[ext] || 'application/octet-stream';
-  const cache = ext === '.webp' || ext === '.png' ? 'public, max-age=604800' : 'no-cache';
+  const cache = ext === '.webp' || ext === '.png' ? 'public, max-age=604800' : 'no-cache, no-store, must-revalidate';
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     'Content-Type': mime,

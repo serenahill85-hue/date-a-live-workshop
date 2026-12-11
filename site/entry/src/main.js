@@ -8,6 +8,7 @@ import { attachHostBridge } from './bridge.js';
 import { executeUninstallWork } from './core.js';
 import { createEventBinder, createStHost } from './host.js';
 import { applyRuntimeMediaHooks, hydrateMissingPhoneBlobs } from './media.js';
+import { checkOfficialOta, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
 import { deleteSaveSlot, loadSavesStore, upsertSaveSlot } from './saves.js';
 import { loadSpiritLibrary, removeLibrarySpiritById, upsertLibrarySpirit } from './spirits.js';
 import { loadLedger } from './store.js';
@@ -36,6 +37,11 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
       siteOrigin: SITE_ORIGIN,
       async onOfflineUninstall(workId) {
         if (workId === '__OPEN_PANEL__') {
+          overlay.renderOfflineManager(loadLedger(host));
+          return;
+        }
+        if (workId === '__ROLLBACK_OTA__') {
+          await rollbackOfficialOta(host);
           overlay.renderOfflineManager(loadLedger(host));
           return;
         }
@@ -95,6 +101,8 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     getSaves: () => loadSavesStore(host),
     saveSlot: opts => upsertSaveSlot(host, opts),
     deleteSlot: slotId => deleteSaveSlot(host, slotId),
+    getEffectiveVersion: () => resolveEffectiveCardVersion(host),
+    checkOta: () => checkOfficialOta(host, SITE_ORIGIN),
   };
 
   host.win.DALWorkshop = api;

@@ -19,24 +19,33 @@ function normalizeHostOrigin(raw) {
 const expectedHostOrigin = normalizeHostOrigin(rawStOrigin);
 const customSchemeHost = /^(?:tauri|app):/i.test(expectedHostOrigin);
 
-let seq = 0;
 const pending = new Map();
+
+function requestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function isHostReply(event) {
+  if (!expectedHostOrigin || !event.source || event.source === window) return false;
+  if (customSchemeHost) {
+    return event.source === window.parent && (event.origin === expectedHostOrigin || event.origin === 'null');
+  }
+  if (event.origin !== expectedHostOrigin) return false;
+  if (event.source === window.parent) return true;
+  // 旧版酒馆助手在宿主的直属脚本 iframe 内回信；只收精确同源且匹配单次请求的回执。
+  try {
+    return event.source.parent === window.parent;
+  } catch {
+    return false;
+  }
+}
 
 if (embedded && window.parent && window.parent !== window) {
   window.addEventListener('message', e => {
-    if (e.source !== window.parent) return;
-    if (expectedHostOrigin) {
-      const okOrigin = e.origin === expectedHostOrigin || (customSchemeHost && (e.origin === 'null' || e.origin === expectedHostOrigin));
-      if (!okOrigin) return;
-    }
-    const msg = e.data;
-    if (!msg || msg.ns !== 'dal-workshop' || msg.dir !== 'res') return;
-    const item = pending.get(msg.id);
-    if (!item) return;
-    pending.delete(msg.id);
-    clearTimeout(item.timer);
-    if (msg.ok) item.resolve(msg.result);
-    else item.reject(new Error(msg.error || '酒馆入口执行失败'));
+    const receive = pending.get(e.data?.id);
+    if (receive && isHostReply(e)) receive(e.data);
   });
 }
 
@@ -47,14 +56,35 @@ export function callHost(action, payload = {}, timeoutMs = 45_000) {
   if (!expectedHostOrigin) {
     return Promise.reject(new Error('缺少宿主来源校验参数，请从酒馆重新打开工坊'));
   }
-  const id = `req_${++seq}_${Date.now()}`;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const id = requestId();
+    // 仅向可精确指定来源的父窗口传递端口。原生自定义协议沿用其父窗口校验。
+    const channel = !customSchemeHost && typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    function cleanup() {
       pending.delete(id);
+      clearTimeout(timer);
+      channel?.port1.close();
+    }
+    function receive(msg) {
+      if (!msg || msg.ns !== 'dal-workshop' || msg.dir !== 'res' || msg.id !== id || typeof msg.ok !== 'boolean') return;
+      if (!pending.has(id)) return;
+      cleanup();
+      if (msg.ok) resolve(msg.result);
+      else reject(new Error(msg.error || '酒馆入口执行失败'));
+    }
+    const timer = setTimeout(() => {
+      cleanup();
       reject(new Error('等待酒馆响应超时'));
     }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
+    pending.set(id, receive);
+    if (channel) channel.port1.onmessage = event => receive(event.data);
     const targetOrigin = customSchemeHost ? '*' : expectedHostOrigin;
-    window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload }, targetOrigin);
+    try {
+      window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload }, targetOrigin, channel ? [channel.port2] : []);
+    } catch (error) {
+      channel?.port2.close();
+      cleanup();
+      reject(error);
+    }
   });
 }

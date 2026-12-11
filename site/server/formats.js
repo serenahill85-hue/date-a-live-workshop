@@ -169,6 +169,11 @@ export function cardJsonFromPng(buf) {
   return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
 }
 
+export function allCardScripts(card) {
+  const d = isObj(card?.data) ? card.data : card;
+  return cardScripts(d?.extensions);
+}
+
 export function partsFromCard(card) {
   const d = isObj(card.data) ? card.data : card;
   const book = isObj(d.character_book) && Array.isArray(d.character_book.entries) ? d.character_book.entries : [];
@@ -206,7 +211,17 @@ const looksLikeTavernRegex = o => isObj(o) && 'findRegex' in o && 'scriptName' i
 const looksLikeHelperRegex = o => isObj(o) && 'find_regex' in o && 'script_name' in o;
 const looksLikeScript = o => isObj(o) && (o.type === 'script' || o.type === 'folder') && ('content' in o || 'scripts' in o);
 const looksLikeHelperEntry = o => isObj(o) && isObj(o.strategy) && 'content' in o;
-const looksLikeRawEntry = o => isObj(o) && 'content' in o && ('key' in o || 'comment' in o || 'uid' in o || 'keys' in o);
+const looksLikeRawEntry = o =>
+  isObj(o) &&
+  typeof o.content === 'string' &&
+  ('key' in o || 'comment' in o || 'uid' in o || 'keys' in o || 'constant' in o || 'selective' in o || 'insertion_order' in o);
+const looksLikeWorkshopBundle = o => isObj(o) && Array.isArray(o.parts) && o.parts.some(p => isObj(p) && 'kind' in p && 'data' in p);
+
+function convertAnyEntry(e) {
+  if (looksLikeHelperEntry(e)) return normalizeEntry(e);
+  if ('keys' in e && !('key' in e)) return entryFromCardBook(e);
+  return entryFromWorldInfo(e);
+}
 
 export function parseUpload(buf, filename = '') {
   let json;
@@ -266,6 +281,20 @@ export function parseUpload(buf, filename = '') {
   } else if (looksLikeCard(json)) {
     out.type = 'card';
     Object.assign(out, partsFromCard(json));
+  } else if (looksLikeWorkshopBundle(json)) {
+    out.type = 'bundle';
+    out.name = oneLine(json.work?.title ?? json.title ?? out.name, 200);
+    out.summary = oneLine(json.work?.summary ?? json.summary ?? '', 140);
+    for (const p of json.parts) {
+      if (!isObj(p) || p.op === 'disable' || !p.data) continue;
+      if (p.kind === 'spirit') out.spirits.push(normalizeSpirit(p.data));
+      else if (p.kind === 'save') out.saves.push(normalizeSave(p.data));
+      else if (p.kind === 'avatar') out.avatars.push(normalizeAvatar(p.data));
+      else if (p.kind === 'cg') out.cgs.push(normalizeCg(p.data, out.cgs.length));
+      else if (p.kind === 'entry') out.entries.push(normalizeEntry(p.data));
+      else if (p.kind === 'regex') out.regexes.push(normalizeRegex(p.data));
+      else if (p.kind === 'script') out.scripts.push(normalizeScript(p.data));
+    }
   } else if (isObj(json) && (isObj(json.entries) || Array.isArray(json.entries))) {
     out.type = 'worldbook';
     out.name = oneLine(json.name ?? out.name, 200);
@@ -273,12 +302,27 @@ export function parseUpload(buf, filename = '') {
     out.entries = list
       .filter(isObj)
       .filter(e => !PROTECTED_OPENING_ENTRY_NAMES.has(String(e.comment ?? e.name ?? '').trim()))
-      .map(e => (looksLikeHelperEntry(e) ? normalizeEntry(e) : 'keys' in e && !('key' in e) ? entryFromCardBook(e) : entryFromWorldInfo(e)));
+      .map(convertAnyEntry);
+    if (out.entries.length === 1 && (!json.name || out.name === 'upload') && out.entries[0].name) {
+      out.name = out.entries[0].name;
+    }
+  } else if (looksLikeHelperEntry(json) || looksLikeRawEntry(json)) {
+    out.type = 'worldbook';
+    const single = convertAnyEntry(json);
+    if (!PROTECTED_OPENING_ENTRY_NAMES.has(single.name)) {
+      out.entries = [single];
+    }
+    if ((!out.name || out.name === 'upload') && single.name) {
+      out.name = single.name;
+    }
   } else if (Array.isArray(json) && json.length && json.every(e => looksLikeHelperEntry(e) || looksLikeRawEntry(e))) {
     out.type = 'worldbook';
     out.entries = json
       .filter(e => !PROTECTED_OPENING_ENTRY_NAMES.has(String(e.comment ?? e.name ?? '').trim()))
-      .map(e => (looksLikeHelperEntry(e) ? normalizeEntry(e) : entryFromWorldInfo(e)));
+      .map(convertAnyEntry);
+    if (out.entries.length === 1 && (!out.name || out.name === 'upload') && out.entries[0].name) {
+      out.name = out.entries[0].name;
+    }
   } else if (looksLikeTavernRegex(json) || looksLikeHelperRegex(json) || (Array.isArray(json) && json.length && json.every(o => looksLikeTavernRegex(o) || looksLikeHelperRegex(o)))) {
     out.type = 'regex';
     const list = Array.isArray(json) ? json : [json];

@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS originals (
   card_id TEXT NOT NULL REFERENCES cards(id),
   label TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
+  ota_json TEXT,
   is_current INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
@@ -183,6 +184,11 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  try {
+    db.exec('ALTER TABLE originals ADD COLUMN ota_json TEXT');
+  } catch {
+    // 已有该列时安全忽略
+  }
   return db;
 }
 

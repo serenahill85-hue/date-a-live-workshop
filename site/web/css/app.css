@@ -1439,6 +1439,82 @@ button:disabled {
   }
 }
 
+/* --- 高清封面海报上传与角色随附世界书条目样式 --- */
+.ws-cover-uploader {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-1);
+}
+
+.ws-cover-thumb-box {
+  width: 152px;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.ws-cover-thumb-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  display: block;
+}
+
+.ws-companion-box {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-accent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-1));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-companion-entry {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.ws-companion-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-detail-poster {
+  width: 100%;
+  max-height: 440px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-accent);
+  background: var(--bg-1);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.ws-detail-poster img {
+  width: 100%;
+  max-height: 440px;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

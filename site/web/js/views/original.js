@@ -1,4 +1,4 @@
-// 原版底卡（约会大作战 v1.6.0）可视化目录：18 位内置精灵立绘、78 枚内置头像、30 项内置插画槽位与世界书检索。
+// 当前原版底卡的精灵立绘、头像、插画目录和世界书检索。
 import { $, $$, esc } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { BUILTIN_AVATARS, BUILTIN_CGS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';

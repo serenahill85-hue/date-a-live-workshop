@@ -168,6 +168,7 @@ export function applyRuntimeMediaHooks(host, ledger) {
 
   const replacedDefaults = ledger?.avatars?.replacedDefaults || {};
   const workshopCgs = Array.isArray(ledger?.cgs) ? ledger.cgs : [];
+  const otaCgs = Array.isArray(ledger?.ota?.cgs) ? ledger.ota.cgs.filter(c => c?.id && (c?.url || c?.previewUrl)) : [];
 
   // 暴露候选工坊头像列表供开场页和小手机选取（轻量纯数组）
   win.__DAL_WORKSHOP_AVATARS__ = Array.isArray(ledger?.avatars?.extras) ? [...ledger.avatars.extras] : [];
@@ -207,9 +208,9 @@ export function applyRuntimeMediaHooks(host, ledger) {
     installArtWrapper();
   }
 
-  // 2. 正文插画与朋友圈相册目录钩子
+  // 2. 正文插画与朋友圈相册目录钩子（支持官方 OTA 新增云端 CG 热注入 + 第三方工坊 CG 叠加）
   const syncCgCatalog = () => {
-    if (workshopCgs.length === 0) {
+    if (workshopCgs.length === 0 && otaCgs.length === 0) {
       if (win.__DAL_CG_CATALOG_OVERRIDE__?._dalWsOverride) {
         delete win.__DAL_CG_CATALOG_OVERRIDE__;
       }
@@ -223,6 +224,15 @@ export function applyRuntimeMediaHooks(host, ledger) {
     }
 
     const mergedMap = new Map(nativeAssets.map(a => [a.id, { ...a }]));
+    for (const ocg of otaCgs) {
+      const prev = mergedMap.get(ocg.id) || {};
+      mergedMap.set(ocg.id, {
+        ...prev,
+        ...ocg,
+        url: ocg.url || prev.url,
+        previewUrl: ocg.previewUrl || ocg.url || prev.previewUrl || prev.url,
+      });
+    }
     for (const cg of workshopCgs) {
       mergedMap.set(cg.id, {
         id: cg.id,

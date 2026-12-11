@@ -27,7 +27,7 @@ export async function initAuth() {
   }
 }
 
-export async function refreshMe() {
+export async function refreshMe({ silent = false } = {}) {
   try {
     const res = await api('/api/me');
     authState.user = res.user || null;
@@ -36,7 +36,7 @@ export async function refreshMe() {
   } catch {
     authState.user = null;
   }
-  notify();
+  if (!silent) notify();
   return authState.user;
 }
 

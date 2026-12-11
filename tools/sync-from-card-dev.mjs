@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 直接从主卡工程源码仓（../date-a-live-card-dev）确定性同步：
-// 1. site/shared/card-catalog.js（18 位内置精灵、107 张内置头像、最新内置插画/相册、世界书保护表）
+// 1. site/shared/card-catalog.js（内置精灵、头像、插画、相册和世界书保护表）
 // 2. site/web/art/ 预览静态 WebP（不再依赖旧版整卡内嵌 dal_art，完美兼容 cloud-art 云图架构）
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -16,6 +16,11 @@ if (!existsSync(join(CARD_DEV, 'src', 'card', 'profile.json'))) {
 }
 
 const profile = JSON.parse(readFileSync(join(CARD_DEV, 'src', 'card', 'profile.json'), 'utf8'));
+for (const field of ['character_version', 'world_name']) {
+  if (typeof profile[field] !== 'string' || !profile[field].trim()) {
+    throw new Error(`主卡 src/card/profile.json 缺少有效的 ${field}，无法同步发布资料`);
+  }
+}
 const treePortraits = JSON.parse(
   readFileSync(join(CARD_DEV, 'src', 'frontend', 'opening', 'data', 'tree-thumbnails.json'), 'utf8'),
 );
@@ -129,7 +134,7 @@ for (const [shortKey, file] of Object.entries(compactMap)) {
   });
 }
 
-// 3. 同步最新内置 CG 与相册照片目录
+// 3. 同步最新内置 CG 与相册照片目录（含云图 URL 与线索门控元数据，供工坊预览及云端热更直接复用）
 const cgCatalog = require(join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'cg-catalog.js'));
 const cgItems = (cgCatalog.assets || []).map(item => ({
   id: item.id,
@@ -140,6 +145,15 @@ const cgItems = (cgCatalog.assets || []).map(item => ({
   title: item.title,
   stageMin: item.stageMin,
   rating: item.rating,
+  publicSocial: Boolean(item.publicSocial),
+  cue: item.cue || item.title,
+  url: item.url || null,
+  width: item.width || (item.kind === 'sp' ? 768 : 1152),
+  height: item.height || (item.kind === 'sp' ? 1152 : 768),
+  unlockLabel: item.unlockLabel || null,
+  unlockBadge: item.unlockBadge || null,
+  safeFallback: item.safeFallback || null,
+  gate: item.gate || null,
 }));
 
 // 4. 同步世界书保护与替换白名单
@@ -242,8 +256,8 @@ writeFileSync(
   JSON.stringify(
     {
       ...prevMeta,
-      baseVersion: profile.character_version || '1.6.0',
-      worldName: profile.world_name || '约会大作战P-v1.6',
+      baseVersion: profile.character_version.trim(),
+      worldName: profile.world_name.trim(),
       openingRegexId,
       coreScriptIds: coreScripts.map(s => s.id),
       protectedOpeningCount: protectedOpeningSlots.length,

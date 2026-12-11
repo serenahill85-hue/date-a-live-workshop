@@ -1,4 +1,4 @@
-// 浏览器端图片裁切与 WebP 编码（方形头像 256×256；插画/相册等比缩放最长边 ≤ 1440）。
+// 浏览器端图片裁切与高清 WebP 编码（方形头像 256×256；插画/相册/封面海报等比保留高清细节，最长边 ≤ 1440，高质量 0.90）。
 import { api } from './api.js';
 
 function loadImage(file) {
@@ -25,6 +25,10 @@ export async function encodeImageToWebpBlob(file, kind = 'avatar') {
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+  }
 
   if (kind === 'avatar') {
     const side = 256;
@@ -32,31 +36,33 @@ export async function encodeImageToWebpBlob(file, kind = 'avatar') {
     canvas.height = side;
     const minSide = Math.min(sw, sh);
     const sx = Math.floor((sw - minSide) / 2);
-    // 动漫立绘头像偏上裁切（0.22），避免切掉头部
-    const sy = Math.floor((sh - minSide) * 0.22);
+    // 动漫立绘头像偏上裁切（0.20），优先框住脸部与双眸
+    const sy = Math.floor((sh - minSide) * 0.2);
     ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, side, side);
   } else {
-    const maxEdge = kind === 'cover' ? 960 : 1440;
+    const maxEdge = 1440;
     const scale = Math.min(1, maxEdge / Math.max(sw, sh));
     canvas.width = Math.max(64, Math.round(sw * scale));
     canvas.height = Math.max(64, Math.round(sh * scale));
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   }
 
-  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.85));
+  const quality = kind === 'avatar' ? 0.86 : 0.9;
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', quality));
   if (!blob || blob.type !== 'image/webp') {
     throw new Error('当前浏览器不支持 WebP 编码');
   }
-  return { blob, width: canvas.width, height: canvas.height };
+  return { blob, width: canvas.width, height: canvas.height, naturalWidth: sw, naturalHeight: sh };
 }
 
 export async function uploadImageFile(file, kind = 'avatar') {
-  const { blob } = await encodeImageToWebpBlob(file, kind);
+  const { blob, naturalWidth, naturalHeight } = await encodeImageToWebpBlob(file, kind);
   const buf = await blob.arrayBuffer();
-  return api(`/api/images?kind=${encodeURIComponent(kind)}`, {
+  const saved = await api(`/api/images?kind=${encodeURIComponent(kind)}`, {
     method: 'POST',
     body: buf,
     rawBody: true,
     headers: { 'Content-Type': 'image/webp' },
   });
+  return { ...saved, naturalWidth, naturalHeight };
 }

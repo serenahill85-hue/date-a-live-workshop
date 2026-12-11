@@ -221,9 +221,21 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     iframe.style.display = 'none';
     offlineBox.classList.add('is-visible');
     const list = Object.values(ledger.installed || {});
+    const otaInfo = ledger?.ota?.canRollback ? ledger.ota : null;
     offlineBox.innerHTML = `
-      <h3 style="margin:0 0 8px;font-size:17px">本地已安装作品应急管理</h3>
-      <p style="margin:0 0 16px;color:#6e685c;font-size:13px">即使工坊网站维护或断网，你也可以在此随时卸载本地已安装的扩展并还原原卡。</p>
+      <h3 style="margin:0 0 8px;font-size:17px">本地已安装作品与热更应急管理</h3>
+      <p style="margin:0 0 16px;color:#6e685c;font-size:13px">即使工坊网站维护或断网，你也可以在此随时回退官方热更，或卸载本地已安装的扩展。</p>
+      ${
+        otaInfo
+          ? `<div style="padding:12px;border:1px solid rgba(157,128,65,0.42);background:#faf6eb;border-radius:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px">
+              <div>
+                <div style="font-weight:600">官方主卡热更：${escHtml(otaInfo.appliedLabel || otaInfo.appliedVersion)}</div>
+                <div style="font-size:12px;color:#6e685c">热更前版本：v${escHtml(otaInfo.prevVersion || '')}</div>
+              </div>
+              <button type="button" class="bar-btn" data-off-ota-rb style="color:#b42318">回退至热更前</button>
+            </div>`
+          : ''
+      }
       ${
         list.length
           ? list
@@ -252,6 +264,9 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     offlineBox.querySelector('[data-back-iframe]')?.addEventListener('click', () => {
       offlineBox.classList.remove('is-visible');
       iframe.style.display = 'block';
+    });
+    offlineBox.querySelector('[data-off-ota-rb]')?.addEventListener('click', async () => {
+      await onOfflineUninstall?.('__ROLLBACK_OTA__');
     });
     offlineBox.querySelectorAll('[data-off-uninst]').forEach(btn => {
       btn.addEventListener('click', async () => {

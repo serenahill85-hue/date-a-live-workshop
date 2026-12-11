@@ -19,18 +19,20 @@ async function main() {
   const config = loadConfig({ devLogin: true, dataDir: process.env.DATA_DIR || join(siteRoot, 'data') });
   const db = openDb(join(config.dataDir, 'dalcygf.db'));
 
-  const baseCardPath = join(repoRoot, '约会大作战P-v1.6.json');
+  const v17Path = join(repoRoot, '完整卡', '约会大作战P-v1.7 (1).json');
+  const baseCardPath = existsSync(v17Path) ? v17Path : join(repoRoot, '约会大作战P-v1.6.json');
   if (!currentOriginal(db, config.cardId) && existsSync(baseCardPath)) {
     const card = JSON.parse(readFileSync(baseCardPath, 'utf8'));
+    const label = existsSync(v17Path) ? 'v1.7.0' : 'v1.6.0';
     const res = importOriginal(db, {
       cardId: config.cardId,
       cardName: config.cardName,
-      label: 'v1.6.0',
+      label,
       note: '原版基准卡',
       card,
       dataDir: config.dataDir,
     });
-    console.log(`[seed] 已导入原版基准 v1.6.0：`, res.counts);
+    console.log(`[seed] 已导入原版基准 ${label}：`, res.counts);
   }
 
   const existingCount = db.prepare('SELECT COUNT(*) AS n FROM works WHERE card_id = ?').get(config.cardId).n;
