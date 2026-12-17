@@ -402,3 +402,30 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
   }).then(r => r.json());
   assert.equal(editedDelta.entries[0]?.likelyUserModified, true);
 });
+
+test('工坊发布只带当前选择，私用昵称与弃稿留在本机，显式起名与选中正文保留',()=>{
+  const draft={playerKind:'custom',identity:'spirit-custom',name:'本机昵称',playerSpirit:{name:'本机昵称',ability:'风'},
+    npcEditor:{text:'未完草稿'},existingPlayer:{background:'闲置身份'},historyText:'不用的前史',customHistory:false,
+    scene:'s1',freeText:'备用正文',openingOutline:'未选大纲',background:'旧身世'};
+  const clean=sanitizeDraftForPublish(draft);
+  assert.doesNotMatch(JSON.stringify(clean),/本机昵称|未完草稿|闲置身份|不用的前史|备用正文|未选大纲|旧身世/);
+  assert.equal(clean.playerSpirit.ability,'风');
+  assert.equal(draft.name,'本机昵称');
+  const selected=sanitizeDraftForPublish({...draft,scene:'free',freeMode:'body',nameOverride:'本局化名',name:'本局化名'});
+  assert.equal(selected.name,'本局化名');assert.equal(selected.freeText,'备用正文');
+  assert.equal(selected.playerSpirit.name,'本局化名');
+});
+
+test('内置头像目录每个预览都能读取，文件指纹与主卡标识一致',()=>{
+  const bad=[];
+  for(const avatar of BUILTIN_AVATARS){
+    const file=join(siteRoot,'web',avatar.artPath);
+    try{
+      const image=readFileSync(file);
+      const stamp=createHash('sha256').update(image).digest('hex').slice(0,10);
+      if(image.toString('ascii',8,12)!=='WEBP'||!avatar.relFile.endsWith('-'+stamp+'.webp')||
+        avatar.artPath!=='/art/'+avatar.relFile)bad.push(avatar.key);
+    }catch{bad.push(avatar.key)}
+  }
+  assert.deepEqual(bad,[]);
+});

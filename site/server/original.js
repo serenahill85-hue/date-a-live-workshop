@@ -369,13 +369,23 @@ export function loadOriginalOta(db, originalId) {
   return out;
 }
 
+// 已发布的旧入口会在主书缺失时提交空指纹。仅查版本或下载完整包时不会附带该清单。
+function missingClientBook(client) {
+  const entries = client?.entries;
+  return Boolean((client?.layoutVersion === 1 || client?.scripts?.[ENTRY_SCRIPT_ID]) &&
+    entries && typeof entries === 'object' && !Array.isArray(entries) && !Object.keys(entries).length);
+}
+const restoreBook = '未读到主世界书条目。请等导入完成后重新检查。若仍为 0 条，先备份聊天和同名书，再到「角色管理 → 更多… → 导入角色卡的世界书」恢复，然后热更。';
+
 export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {}) {
   const orig = currentOriginal(db, cardId);
   if (!orig) return { ok: true, hasUpdate: false, current: null };
   const ota = loadOriginalOta(db, orig.id);
   const latestVer = normalizeVerString(ota?.cardVersion || orig.label);
   const clientVer = normalizeVerString(cardVer);
-  const blockedReason = editionWarning(ota, { ...hashes, cardVer: clientVer });
+  const incompatible = editionWarning(ota, { ...hashes, cardVer: clientVer });
+  const bookUnavailable = !incompatible && missingClientBook(hashes);
+  const blockedReason = incompatible || (bookUnavailable ? restoreBook : '');
   const versionOutdated = Boolean(latestVer && (!clientVer || compareVersions(latestVer, clientVer) > 0));
 
   let driftCounts = null;
@@ -402,7 +412,7 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
     const hasObsolete = Boolean(ota.layout && (
       baselines.obsolete.some(([,name]) => Object.hasOwn(entryHashes, name) && !ota.layout.some(([,n]) => n === name)) ||
       (ota.edition === 'standard' && regexHashes?.['094c9621-62b8-4f5a-87e0-5e46f60eacc8']) ||
-      (hashes?.uidByName && ota.layout.some(([uid,name]) => Object.hasOwn(hashes.uidByName, name) && hashes.uidByName[name] !== uid))
+      hasMovedEntries(ota.layout, hashes?.uidByName)
     ));
     const outdatedRegexes = regexHashes ? (ota.regexes || []).filter(r => regexHashes[r.id] !== r.hash).length : 0;
     const outdatedScripts = scriptHashes ? (ota.scripts || []).filter(s => scriptHashes[s.id] !== s.hash).length : 0;
@@ -424,6 +434,7 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
     hasUpdate,
     manualRestoreDetected: !blockedReason && manualRestoreDetected,
     blockedReason,
+    ...(bookUnavailable ? { bookUnavailable: true } : {}),
     driftCounts,
     clientVer: clientVer || null,
     current: {
@@ -440,14 +451,21 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
   };
 }
 
+function hasMovedEntries(layout, uids) {
+  return uids && layout.some(([uid,name]) => Object.hasOwn(uids, name) && uids[name] !== uid);
+}
+
 // Older clients match by title and cannot safely retire group entries. Give them
 // the new updater first. The main update still requires the player's confirmation.
 export function needsEntryUpgrade(delta, clientHashes) {
+  // 仅在目录有移号时，旧入口才需要先换到能识别停用正本的新入口。
   if (!delta?.layout || !clientHashes) return false;
   // 1.9 旧入口只接受原卡名，1.9.1 旧入口还不认识新版指纹和写入顺序。
   const version = compareVersions(delta.original?.cardVersion, '1.9.1');
   return clientHashes.layoutVersion !== 1 ||
-    (version >= 0 && clientHashes.layoutPatch !== 1) ||
+    (version >= 0 && !(clientHashes.layoutPatch >= 1)) ||
+    (clientHashes.layoutPatch === 1 && compareVersions(delta.original?.cardVersion, '1.9.4') >= 0 &&
+      delta.scripts?.some(s => s.id === ENTRY_SCRIPT_ID) && hasMovedEntries(delta.layout, clientHashes.uidByName)) ||
     (version > 0 && !(clientHashes.entryHashVersion >= 2));
 }
 export function updaterOnly(delta, clientHashes) {
@@ -477,6 +495,7 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
 
   const blockedReason = editionWarning(ota, clientHashes);
   if (blockedReason) fail(409, 'edition-mismatch', blockedReason);
+  if (missingClientBook(clientHashes)) fail(409, 'worldbook-unavailable', restoreBook);
   const known = knownOfficialHashes(db, cardId);
   const latestVer = normalizeVerString(ota.cardVersion || orig.label);
   const clientVer = normalizeVerString(clientHashes?.cardVer || '');

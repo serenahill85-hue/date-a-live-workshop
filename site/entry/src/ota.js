@@ -147,25 +147,37 @@ async function fetchWithEndpointFallback(host, primaryOrigin, subPath, init = {}
   }
 }
 
+// The five opening slots never travel in an OTA delta. An empty book must
+// first be restored from the card, not treated as a full-update request.
+const BOOK_UNAVAILABLE = '暂时读不到主世界书。请等导入完成，保留草稿后刷新酒馆。若仍为 0 条，请先备份同名书，再到「角色管理 → 更多 → 导入角色卡的世界书」恢复。';
+
+async function readPrimaryBook(host, name) {
+  if (!name) throw new Error('请先导入并绑定原卡的主世界书。');
+  let rows;
+  try {
+    rows = await host.ensureWorldbook(name);
+  } catch (cause) {
+    if (cause?.storedEntries > 0) throw cause;
+    throw new Error(BOOK_UNAVAILABLE, { cause });
+  }
+  if (!Array.isArray(rows) || !rows.length) throw new Error(BOOK_UNAVAILABLE);
+  return rows;
+}
+
 export async function collectLocalCardHashes(host) {
   const entries = Object.create(null);
   const uidByName = Object.create(null);
-  let edition = localEdition(host.currentCardVersion());
   const regexes = {};
   const scripts = {};
 
-  try {
-    const books = await host.getCharBookNames();
-    if (books?.primary) {
-      const wbList = await host.ensureWorldbook(books.primary);
-      edition = localEdition(host.currentCardVersion(), wbList);
-      for (const e of canonicalEntries(wbList || []).values()) {
-        if (isProtectedOpeningEntryName(e?.name)) continue;
-        if (Number.isInteger(e.uid)) uidByName[e.name] = e.uid;
-        entries[e.name] = sha256Hex(hashInput('entry', e));
-      }
-    }
-  } catch {}
+  const books = await host.getCharBookNames();
+  const wbList = await readPrimaryBook(host, books?.primary);
+  const edition = localEdition(host.currentCardVersion(), wbList);
+  for (const e of canonicalEntries(wbList).values()) {
+    if (isProtectedOpeningEntryName(e?.name)) continue;
+    if (Number.isInteger(e.uid)) uidByName[e.name] = e.uid;
+    entries[e.name] = sha256Hex(hashInput('entry', e));
+  }
 
   try {
     const rxList = await host.getCharRegexes();
@@ -183,7 +195,7 @@ export async function collectLocalCardHashes(host) {
     }
   } catch {}
 
-  return { entries, regexes, scripts, edition, entryHashVersion: 2, layoutVersion: 1, layoutPatch: 1, uidByName };
+  return { entries, regexes, scripts, edition, entryHashVersion: 2, layoutVersion: 1, layoutPatch: 2, uidByName };
 }
 
 export function detectLocalOtaWorldbookRestore(hashes, ledger) {
@@ -504,7 +516,15 @@ export async function checkOfficialOta(host, siteOrigin) {
   const ledger = await loadCurrentLedger(host);
   const baseCardVer = normalizeVerString(host.currentCardVersion());
   const effectiveVer = resolveEffectiveCardVersion(host, ledger);
-  const hashes = await collectLocalCardHashes(host);
+  let hashes;
+  try {
+    hashes = await collectLocalCardHashes(host);
+  } catch (error) {
+    const blockedReason = error?.storedEntries > 0 ? error.message :
+      ledger.bookName ? BOOK_UNAVAILABLE : '请先导入并绑定原卡的主世界书。';
+    return { hasUpdate: false, bookUnavailable: true, blockedReason, baseCardVer, effectiveVer,
+      bookName: ledger.bookName, ota: await getOtaStatus(host, ledger) };
+  }
   const localMissingRestore = detectLocalOtaWorldbookRestore(hashes, ledger);
   const queryVer = localMissingRestore && baseCardVer ? baseCardVer : effectiveVer;
 
@@ -681,6 +701,13 @@ async function writeScriptsLast(host, bookName, before, after, result) {
   }
 }
 
+// An explicit rejection may leave the old contents intact. A failed flush
+// instead leaves optimistic data in the host cache; only the latter needs undo.
+async function undoBookWrite(host, name, before) {
+  const current = await host.ensureWorldbook(name);
+  if (JSON.stringify(current) !== JSON.stringify(before)) await host.saveWorldbook(name, before);
+}
+
 export async function applyOfficialOta(host, delta, options = {}) {
   if (!delta?.original?.cardVersion) {
     throw new Error('云端热更包缺少版本信息');
@@ -692,7 +719,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
   const prevVer = resolveEffectiveCardVersion(host, initialLedger);
   const updaterOnly = Boolean(delta.updaterOnly || delta.bootstrap);
   const targetVer = updaterOnly ? prevVer : String(delta.original.cardVersion);
-  const wbInitial = cloneJson(await host.ensureWorldbook(primaryBook));
+  const wbInitial = cloneJson(await readPrimaryBook(host, primaryBook));
   const edition = localEdition(host.currentCardVersion(), wbInitial);
   if (edition === 'gal-trial' && (delta.original.edition || delta.edition || 'standard') === 'standard') {
     throw new Error('当前是 Gal 试玩版，普通版更新会覆盖剧场内容。请保留本卡，等 v2.0 合流后再更新。');
@@ -711,7 +738,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
   const modded = collectModdedTargets(initialLedger, primaryBook);
   const appliedEntryHashes = { ...priorOfficialHashes(initialLedger) };
 
-  const backupEntriesInitial = cloneJson(await host.ensureWorldbook(BACKUP_BOOK_NAME));
+  const backupEntriesInitial = cloneJson(await host.ensureWorldbook(BACKUP_BOOK_NAME, { create: true }));
   const frames = readOtaSnapshotFrames(backupEntriesInitial);
   const topIndex = bookFrameIndex(frames, primaryBook);
   const top = topIndex >= 0 ? normalizeSnapshotFrame(frames[topIndex]) : null;
@@ -960,20 +987,20 @@ export async function applyOfficialOta(host, delta, options = {}) {
   // 只在提交时合并回退起点。第二步写到一半时仍可单独撤销本次写入。
   const walFrames = [...frames, rawFrame];
   const restoreLedger = captureLedger(host);
-  await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideInitial, walFrames));
   let wbWrote = false, rxWrote = false, backupFinalized = false, ledgerSaved = false;
   try {
+    await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideInitial, walFrames));
     if (wbDirty) {
-      await host.saveWorldbook(primaryBook, cloneJson(wbNext));
       wbWrote = true;
+      await host.saveWorldbook(primaryBook, cloneJson(wbNext));
       checkLayout(await host.ensureWorldbook(primaryBook), expected, Boolean(layout));
     }
     if (rxDirty) {
       await host.saveCharRegexes(rxNext);
       rxWrote = true;
     }
-    await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideNext, committedFinalFrames));
     backupFinalized = true;
+    await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideNext, committedFinalFrames));
     await saveLedger(host, freshLedger);
     ledgerSaved = true;
     applyRuntimeMediaHooks(host, freshLedger);
@@ -995,7 +1022,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
     }
     if (wbWrote && primaryBook && wbInitial) {
       try {
-        await host.saveWorldbook(primaryBook, cloneJson(wbInitial));
+        await undoBookWrite(host, primaryBook, cloneJson(wbInitial));
       } catch {
         rollbackClean = false;
       }
@@ -1068,7 +1095,7 @@ export async function rollbackOfficialOta(host, expectedBook) {
     m => m?.kind === 'entry' && m.prevPayload && !modded.getEntryBackupKey(m.targetKey) && !modded.addedEntries.has(m.targetKey),
   );
   if (primaryBook && (snap.entries.length || snap.relocations.length || snap.addedEntryNames.length || uninstalledEntryModBackups.length)) {
-    wbInitial = cloneJson(await host.ensureWorldbook(primaryBook));
+    wbInitial = cloneJson(await readPrimaryBook(host, primaryBook));
     const wbList = cloneJson(wbInitial);
 
     const originals = canonicalEntries(wbList);
@@ -1258,15 +1285,15 @@ export async function rollbackOfficialOta(host, expectedBook) {
   let wbWrote = false, rxWrote = false, backupSaved = false, ledgerSaved = false;
   try {
     if (wbNext) {
-      await host.saveWorldbook(primaryBook, wbNext);
       wbWrote = true;
+      await host.saveWorldbook(primaryBook, wbNext);
     }
     if (rxNext) {
       await host.saveCharRegexes(rxNext);
       rxWrote = true;
     }
-    await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideNext, remainingFrames));
     backupSaved = true;
+    await host.saveWorldbook(BACKUP_BOOK_NAME, composeBackupBookEntries(backupSideNext, remainingFrames));
     await saveLedger(host, nextLedger);
     ledgerSaved = true;
     applyRuntimeMediaHooks(host, nextLedger);
@@ -1280,7 +1307,7 @@ export async function rollbackOfficialOta(host, expectedBook) {
       try { await host.saveCharRegexes(rxInitial); } catch { clean = false; }
     }
     if (wbWrote) {
-      try { await host.saveWorldbook(primaryBook, wbInitial); } catch { clean = false; }
+      try { await undoBookWrite(host, primaryBook, wbInitial); } catch { clean = false; }
     }
     if (ledgerSaved) {
       try { await restoreLedger(); } catch { clean = false; }

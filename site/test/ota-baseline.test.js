@@ -78,6 +78,23 @@ test('旧库全字段快照按正文重新比对，保留 v1.8.4 实卡和旧指
   assert.equal(edited.entries[0].likelyUserModified, true);
 });
 
+test('旧入口明确上报零条时先引导恢复，未附带世界书指纹时仍可查版本和下载完整包', t => {
+  const db = database(t);
+  importOriginal(db, {cardId,card:card('1.9.4','普通版')});
+  const cardVer = '1.9.3';
+  const hashes = {layoutVersion:1, layoutPatch:1, entryHashVersion:2, entries:{},scripts:{[id]:'old'}};
+  const blocked = checkOriginalOta(db,cardId,{cardVer,hashes});
+  assert.equal(blocked.hasUpdate,false);
+  assert.equal(blocked.bookUnavailable,true);
+  assert.match(blocked.blockedReason,/0 条.*备份.*导入角色卡的世界书/);
+  assert.throws(()=>buildOriginalOtaDelta(db,cardId,{...hashes,cardVer}),/导入角色卡的世界书/);
+  assert.equal(checkOriginalOta(db,cardId,{cardVer}).hasUpdate,true);
+  assert.ok(buildOriginalOtaDelta(db,cardId,{}).entries.length);
+  hashes.entries[name]='old-entry';
+  assert.equal(checkOriginalOta(db,cardId,{cardVer,hashes}).hasUpdate,true);
+  assert.equal(buildOriginalOtaDelta(db,cardId,{...hashes,cardVer}).original.cardVersion,'1.9.4');
+});
+
 test('1.9.1 旧入口先收更新器，普通版包保护 Gal 试玩，2.0 合流包允许两边升级', t => {
   const db = database(t);
   importOriginal(db, { cardId, card: card('1.9.3', '普通版') });

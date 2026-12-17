@@ -80,13 +80,14 @@ export async function renderImports(container, appCtx, { skipRefresh = false, ot
   const counts = receipt?.updated || otaApplied?.counts;
   const summary = otaSummary(counts);
   const hasOtaUpdate = Boolean(otaCheck?.hasUpdate && otaCheck?.current);
-  const otaConfirmedLatest = Boolean(hasHost && otaCheck?.ok && !hasOtaUpdate && !pendingRecovery);
+  const otaConfirmedLatest = Boolean(hasHost && otaCheck?.ok && !otaCheck.blockedReason && !hasOtaUpdate && !pendingRecovery);
 
   let otaBadgeHtml = '';
   let otaDescHtml = '';
   let otaBtnHtml = '';
   if (otaCheck?.blockedReason) {
-    otaBadgeHtml = '<strong style="color:var(--warn);margin-left:8px">当前版本暂不适用</strong>';
+    const warning = otaCheck.bookUnavailable ? '请先检查主世界书' : '当前版本暂不适用';
+    otaBadgeHtml = '<strong style="color:var(--warn);margin-left:8px">' + warning + '</strong>';
     otaDescHtml = esc(otaCheck.blockedReason);
     otaBtnHtml = '<button type="button" class="btn" id="btnCheckOta">重新检查</button>';
   } else if (needsSync) {

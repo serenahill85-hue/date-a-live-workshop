@@ -2,12 +2,14 @@
 
 import { checkSpiritName, INVERSE_FIELDS, INVERSE_TIERS } from '../../shared/parts.js';
 
+import { saveWithBackup } from './store.js';
+
 const SPIRITS_VAR = 'dal_workshop_spirits';
 const SPIRITS_LS = 'dal-workshop-spirits:v1';
 
 export function loadSpiritLibrary(host) {
   const fromVar = host.readGlobalVar(SPIRITS_VAR, null);
-  if (Array.isArray(fromVar)) return fromVar;
+  if (Array.isArray(fromVar)) return fromVar.slice();
   try {
     const raw = host.win.localStorage?.getItem(SPIRITS_LS);
     if (raw) {
@@ -20,10 +22,7 @@ export function loadSpiritLibrary(host) {
 
 export async function saveSpiritLibrary(host, list) {
   const clean = Array.isArray(list) ? list : [];
-  try {
-    host.win.localStorage?.setItem(SPIRITS_LS, JSON.stringify(clean));
-  } catch {}
-  await host.writeGlobalVar(SPIRITS_VAR, clean);
+  await saveWithBackup(host, SPIRITS_VAR, SPIRITS_LS, clean, '角色库');
   host.notifyCardChanged({ scope: 'spirits', count: clean.length });
   return clean;
 }

@@ -203,10 +203,13 @@ for (const tp of Object.values(treePortraits)) {
     syncAsset(tp.previewFile, join(CARD_DEV, 'src', 'frontend', 'opening', 'art', tp.previewFile));
   }
 }
-for (const [relKey, relSrc] of Object.entries(avatarFilesMap)) {
-  if (relKey.startsWith('chat-avatars/compact/') || relKey.startsWith('dialogue/squares/')) {
-    syncAsset(relKey, join(CARD_DEV, relSrc));
-  }
+// Player presets can point directly at a portrait that has no chat-avatar alias.
+const previews = new Set(builtInAvatars.map(avatar => avatar.relFile));
+for (const key of Object.keys(avatarFilesMap)) {
+  if (key.startsWith('chat-avatars/compact/') || key.startsWith('dialogue/squares/')) previews.add(key);
+}
+for (const key of previews) {
+  syncAsset(key, join(CARD_DEV, avatarFilesMap[key] || 'src/frontend/panel/art/' + key));
 }
 const sceneSources = JSON.parse(
   readFileSync(join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'scene-art-sources.json'), 'utf8'),

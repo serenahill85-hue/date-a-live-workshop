@@ -1,9 +1,9 @@
 // 原子导入、冲突检测、原卡备份与安全卸载引擎（覆盖全部 7 种部件：spirit / save / avatar / cg / entry / regex / script）。
 import { avatarKey, checkSpiritName, checkTargetGuard, workHashInput, isCoreTarget } from '../../shared/parts.js';
 import { applyRuntimeMediaHooks, persistDualImage } from './media.js';
-import { removeSavesByWork, upsertSaveSlot } from './saves.js';
+import { checkSaveCapacity, removeSavesByWork, upsertSaveSlot } from './saves.js';
 import { removeLibrarySpiritsByWork, upsertLibrarySpirit } from './spirits.js';
-import { loadCurrentLedger, loadLedger, modBackups, otherBookHasWork, saveLedger } from './store.js';
+import { captureLedger, loadCurrentLedger, loadLedger, modBackups, otherBookHasWork, saveLedger } from './store.js';
 
 function fnvHash(str) {
   let h = 2166136261;
@@ -53,13 +53,13 @@ async function installPart(ledger, backups, workId, p, list, book) {
   const active = owners.at(-1)?.rec;
   const idx = list.findIndex(e => (e.id && (e.id === key || e.id === active?.id)) ||
     partName(kind, e) === key || partName(kind, e) === name || (active && partName(kind, e) === active.name));
-  if (idx < 0 && op !== 'add') return null;
+  if (idx < 0 && op !== 'add') throw new Error('未找到要修改的部件「' + name + '」，请核对当前卡，或取消勾选这一项。');
   const current = list[idx];
   const next = applyLayer(kind, current, p);
   const rec = {
     kind, book, targetKey: key, id: next.id, name: partName(kind, next),
     op: current && op === 'add' ? 'replace' : op,
-    installedSig: op === 'disable' ? null : localPartSig(kind, next),
+    installedSig: localPartSig(kind, next),
   };
   if (current) {
     if (owners.length) {
@@ -91,10 +91,11 @@ async function uninstallPart(ledger, backups, workId, rec, list) {
   const remaining = layers.filter(layer => layer.workId !== workId);
   const nextOwner = owners.find(o => o.workId === remaining.at(-1)?.workId);
   if (owners.length > 1 && !nextOwner) return false; // 老版没有覆盖层，不动其他作品仍占用的部件。
-  if (rec.op !== 'add' && !backup.original) return false;
+  if (rec.op !== 'add' && !backup.original) throw new Error('缺少「' + rec.name + '」的原件备份，已保留安装记录。');
   let restored = backup.original;
   for (const layer of remaining) restored = applyLayer(kind, restored, layer);
-  if (idx >= 0 && kind === 'entry' && top.installedSig && localPartSig(kind, list[idx]) !== top.installedSig) {
+  const installed = top.installedSig || (top.op === 'disable' && backup.original && localPartSig(kind, backup.original));
+  if (idx >= 0 && kind === 'entry' && installed && localPartSig(kind, list[idx]) !== installed) {
     const archive = { ...list[idx], enabled: false, name: '【卸载留档】' + list[idx].name };
     if (restored) delete archive.uid;
     list.push(archive);
@@ -190,16 +191,79 @@ export function buildSyncPlan(host, bundle, installed) {
   return buildImportPlan(host, { ...bundle, parts });
 }
 
-/** 执行原子导入 */
+// A work upgrade first removes its old layers. Keep one undo record per
+// affected resource across both operations, including the shared backup book.
+// Image cache entries are content-addressed and may already serve other works.
+async function changeWork(host, action) {
+  const names = await host.getCharBookNames();
+  const ledger = await loadCurrentLedger(host, names.primary);
+  const undo = new Map(), books = new Map();
+  const working = {
+    ...host,
+    beforeStoreWrite(key, local) {
+      if (!undo.has(key)) undo.set(key, captureLedger(host, key, local));
+    },
+    async ensureWorldbook(name, options) {
+      const rows = await host.ensureWorldbook(name, options);
+      if (!books.has(name)) books.set(name, rows);
+      return rows;
+    },
+    async saveWorldbook(name, rows) {
+      const key = 'book:' + name;
+      if (!undo.has(key)) {
+        const before = JSON.stringify(books.get(name) || await host.ensureWorldbook(name));
+        undo.set(key, () => host.saveWorldbook(name, JSON.parse(before)));
+      }
+      await host.saveWorldbook(name, rows);
+    },
+  };
+  for (const [getter, setter] of [['getCharRegexes','saveCharRegexes'],['getCharScripts','saveCharScripts']]) {
+    working[setter] = async value => {
+      if (!undo.has(setter)) {
+        const original = JSON.stringify(await host[getter]());
+        undo.set(setter, async () => {
+          if (JSON.stringify(await host[getter]()) !== original) await host[setter](JSON.parse(original));
+        });
+      }
+      return host[setter](value);
+    };
+  }
+  for (const setter of ['bindAdditionalBook','unbindAdditionalBook']) {
+    working[setter] = async name => {
+      undo.set('binding:' + name, () => names.additional?.includes(name)
+        ? host.bindAdditionalBook(name) : host.unbindAdditionalBook(name));
+      return host[setter](name);
+    };
+  }
+  try {
+    return await action(working);
+  } catch (error) {
+    let incomplete = false;
+    for (const restore of Array.from(undo.values()).reverse()) {
+      try { await restore(); } catch { incomplete = true; }
+    }
+    if (undo.size) {
+      applyRuntimeMediaHooks(host, ledger);
+      host.notifyCardChanged({scope:'restore'});
+    }
+    if (incomplete) throw new Error(error.message + ' 部分还原写入也失败了，请保留备份书，检查连接后核对已导入列表。');
+    throw error;
+  }
+}
+
 export async function executeImportPlan(host, plan) {
+  return changeWork(host, working => installWork(working, plan));
+}
+async function installWork(host, plan) {
   const { work, parts, images } = plan;
+  checkSaveCapacity(host, work.id, parts.filter(p => p.kind === 'save').map(p => p.data?.name || work.title));
   const books = await host.getCharBookNames();
   if (!books.primary && work.wbMode !== 'separate' && parts.some(p => p.kind === 'entry')) {
     throw new Error('当前角色没有绑定主世界书，请先绑定后再导入合并型作品。');
   }
   const ledger = await loadCurrentLedger(host, books.primary);
   const pending = {};
-  if (ledger.installed[work.id]) await executeUninstallWork(host, work.id, { silent: true, pending });
+  if (ledger.installed[work.id]) await uninstallWork(host, work.id, { silent: true, pending });
   const freshLedger = await loadCurrentLedger(host, books.primary);
   const backups = modBackups(host, freshLedger);
 
@@ -322,15 +386,15 @@ export async function executeImportPlan(host, plan) {
     if (p.kind === 'entry') {
       const mainEdit = p.op !== 'add' && books.primary && targetBook !== books.primary;
       const book = mainEdit ? books.primary : targetBook;
-      const list = booksToSave.get(book) || [...await host.ensureWorldbook(book)];
+      const separate = work.wbMode === 'separate' && book !== books.primary;
+      const list = booksToSave.get(book) || [...await host.ensureWorldbook(book, { create: separate })];
+      if (!separate && !list.length) throw new Error('主世界书为空，请先完成导入或恢复原书。');
       const rec = await installPart(freshLedger, backups, work.id, p, list, book);
-      if (!rec) continue;
       records.push(rec);
       booksToSave.set(book, list);
     } else if (p.kind === 'regex' || p.kind === 'script') {
       const list = p.kind === 'regex' ? await ensureRegexLoaded() : await ensureScriptLoaded();
       const rec = await installPart(freshLedger, backups, work.id, p, list);
-      if (!rec) continue;
       records.push(rec);
       if (p.kind === 'regex') regexDirty = true;
       else scriptDirty = true;
@@ -364,7 +428,10 @@ export async function executeImportPlan(host, plan) {
 }
 
 /** 安全卸载：还原替换/停用项；若玩家导入后自行改动过某条目，自动转为停用的【卸载留档】绝不误删心血 */
-export async function executeUninstallWork(host, workId, { silent = false, pending } = {}) {
+export async function executeUninstallWork(host, workId, options) {
+  return changeWork(host, working => uninstallWork(working, workId, options));
+}
+async function uninstallWork(host, workId, { silent = false, pending } = {}) {
   const ledger = await loadCurrentLedger(host);
   const backups = modBackups(host, ledger);
   const inst = ledger.installed?.[workId];

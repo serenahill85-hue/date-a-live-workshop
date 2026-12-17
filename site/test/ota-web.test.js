@@ -66,6 +66,10 @@ test('已导入页默认保护手改、入口升级后持续提供第 2 步，�
 });
 
 test('入口重载后读取旧台账的第一步标签；备份损坏和 Gal 版限制均可见', async () => {
+  const blocked = await page(before, null, { hasUpdate:false, bookUnavailable:true, blockedReason:'请恢复 0 条的主世界书' });
+  assert.match(blocked.html,/请先检查主世界书/);
+  assert.match(blocked.html,/请恢复 0 条的主世界书/);
+  assert.doesNotMatch(blocked.html,/已是云端最新|btnApplyOta|btnForceOta|btnResyncOta/);
   const old = await page({ ...before, ota: { appliedLabel: '工坊入口更新（第 1/2 步）' } });
   assert.match(old.html, /第 2\/2 步/);
   assert.doesNotMatch(old.html, /已是云端最新/);

@@ -1,5 +1,7 @@
 // 跨聊天开局存档槽管理（上限 30 份常规存档 + 1 份置顶「上次开局」槽），双写酒馆全局变量与 localStorage。
 
+import { saveWithBackup } from './store.js';
+
 const SAVES_VAR = 'dal_saves';
 const SAVES_LS = 'dal-saves-backup:v1';
 const MAX_REGULAR_SAVES = 30;
@@ -11,7 +13,7 @@ function defaultStore() {
 export function loadSavesStore(host) {
   const fromVar = host.readGlobalVar(SAVES_VAR, null);
   if (fromVar && typeof fromVar === 'object' && Array.isArray(fromVar.slots)) {
-    return { last: fromVar.last || null, slots: fromVar.slots };
+    return { last: fromVar.last || null, slots: fromVar.slots.slice() };
   }
   try {
     const raw = host.win.localStorage?.getItem(SAVES_LS);
@@ -23,15 +25,19 @@ export function loadSavesStore(host) {
   return defaultStore();
 }
 
+export function checkSaveCapacity(host, workId, names) {
+  if (!names.length) return;
+  const existing = loadSavesStore(host).slots.filter(row => row.workId !== workId);
+  if (existing.length + new Set(names).size > MAX_REGULAR_SAVES)
+    throw new Error('普通开局存档最多 30 份，空间不足。请先导出或整理旧档，原存档已保留。');
+}
+
 export async function persistSavesStore(host, store) {
   const next = {
     last: store.last || null,
-    slots: (Array.isArray(store.slots) ? store.slots : []).slice(0, MAX_REGULAR_SAVES),
+    slots: Array.isArray(store.slots) ? store.slots : [],
   };
-  try {
-    host.win.localStorage?.setItem(SAVES_LS, JSON.stringify(next));
-  } catch {}
-  await host.writeGlobalVar(SAVES_VAR, next);
+  await saveWithBackup(host, SAVES_VAR, SAVES_LS, next, '开局存档');
   host.notifyCardChanged({ scope: 'saves', count: next.slots.length });
   return next;
 }
@@ -54,8 +60,10 @@ export async function upsertSaveSlot(host, { slotId, name, draft, workId = null,
   };
   const idx = store.slots.findIndex(s => s.id === id);
   if (idx >= 0) store.slots[idx] = record;
-  else store.slots.unshift(record);
-  store.slots = store.slots.slice(0, MAX_REGULAR_SAVES);
+  else {
+    if (store.slots.length >= MAX_REGULAR_SAVES) throw new Error('普通开局存档已满 30 份，请先导出或整理旧档。');
+    store.slots.unshift(record);
+  }
   return persistSavesStore(host, store);
 }
 

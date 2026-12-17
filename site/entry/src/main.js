@@ -142,6 +142,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     if (stopped) return;
     stopped = true;
     clearTimeout(hydrateTimer);
+    scriptWindow.removeEventListener?.('pagehide', cleanup);
     if (host.win.DALWorkshop === api) applyRuntimeMediaHooks(host, {});
     events.stopAll();
     detachBridge?.();
@@ -156,10 +157,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
 
   host.win.__DAL_WORKSHOP_CLEANUP__ = cleanup;
   initialize().catch(err => console.warn('[约战创意工坊] 启动读取失败', err));
-  try {
-    scriptWindow.addEventListener?.('pagehide', cleanup, { once: true });
-    scriptWindow.addEventListener?.('unload', cleanup, { once: true });
-  } catch {}
+  scriptWindow.addEventListener?.('pagehide', cleanup, { once: true });
 
   return { api, cleanup };
 }

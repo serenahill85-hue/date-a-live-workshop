@@ -240,12 +240,27 @@ export function sanitizeDraftForPublish(rawDraft) {
   const d = JSON.parse(JSON.stringify(rawDraft));
   delete d._savedAt;
   d.schemaVersion = 8;
-  // 非原作角色且未填专属角色设定名时，归一为 {{user}} 防泄露私人酒馆昵称
-  if (d.playerKind === 'existing' && !['shido-self', 'shiori-self'].includes(d.identity)) {
-    if (!d.nameOverride || d.nameOverride === '{{user}}') {
-      d.nameOverride = '';
-      d.name = '{{user}}';
-    }
+  // Only the selected scene belongs in a shared start. Do not carry the
+  // editor's alternate identities, local Persona or discarded writing.
+  delete d.npcEditor;
+  delete d.existingPlayer;
+  if (d.playerKind && d.playerKind !== 'custom') delete d.playerSpirit;
+  if (d.identity !== 'free') delete d.background;
+  if (d.scene !== 'free') {
+    for (const key of ['freeDate','freeTime','freePlace','freeMode','freeText','openingOutline']) delete d[key];
+  } else {
+    delete d.customDate;
+    if (d.freeMode === 'outline') delete d.freeText;
+    else delete d.openingOutline;
+  }
+  if (!d.customDate) delete d.presetDate;
+  if (!d.customHistory) delete d.historyText;
+  if (d.anchor === false) delete d.routeStart;
+  const named = d.nameOverride && d.nameOverride !== '{{user}}';
+  if (d.playerKind !== 'canon' && !['shido-self', 'shiori-self'].includes(d.identity)) {
+    d.nameOverride = named ? d.nameOverride : '';
+    d.name = d.nameOverride || '{{user}}';
+    if (d.playerKind === 'custom' && isObj(d.playerSpirit)) d.playerSpirit.name = d.name;
   }
   // 清理仅属于本机 IndexedDB 的私有临时头像引用（保留 preset:* 与随包分发的工坊头像）
   if (typeof d.playerAvatar === 'string' && /^avatar:r-/.test(d.playerAvatar)) d.playerAvatar = '';

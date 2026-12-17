@@ -332,3 +332,38 @@ test('只有增量包也能避开玩家编号，不同主书原有的快照字�
   assert.deepEqual(books.test, [memo]);
   assert.deepEqual(readFrames(books), [foreign]);
 });
+
+test('移号的停用正本和玩家备忘一起迁移，开关与回退前编号不丢', async () => {
+  const {host,books,delta}=fixture();
+  const shifted=books.test[9];
+  delete shifted.extra;
+  Object.assign(shifted,{enabled:false,uid:510});
+  const memo={uid:9,name:'我的日记',content:'周五探店',enabled:true};
+  books.test.push(memo);
+  const hashes=await collectLocalCardHashes(host);
+  const upgrade={...delta,original:{cardVersion:'1.9.4'},scripts:[{id:scriptId}]};
+  const old={...hashes,layoutPatch:1,cardVer:'1.9.3'};
+  assert.equal(updaterOnly(upgrade,{...old,uidByName:{条目9:9}}),upgrade);
+  assert.equal(updaterOnly(upgrade,old).updaterOnly,true);
+  assert.equal(updaterOnly(upgrade,hashes),upgrade);
+  await applyOfficialOta(host,delta);
+  const slots=books.test.filter(r=>r.name==='条目9');
+  assert.equal(slots.length,1);
+  assert.equal(slots[0].enabled,false);
+  assert.equal(slots[0].uid,9);
+  assert.equal((await collectLocalCardHashes(host)).uidByName.条目9,9);
+  assert.deepEqual(books.test.find(e=>e.name===memo.name),{...memo,uid:501});
+  await rollbackOfficialOta(host);
+  assert.deepEqual(books.test.find(e=>e.name===memo.name),memo);
+  assert.deepEqual(books.test.find(e=>e.name==='条目9'),shifted);
+});
+
+test('本局资料同名但已移动时，热更开始前说明原编号，不改手动排列',async()=>{
+  const {host,books,delta}=fixture();
+  const slot=books.test.find(e=>e.uid===265);
+  slot.uid=980;
+  const snapshot=structuredClone(books.test);
+  await assert.rejects(applyOfficialOta(host,delta),/本局.*265/);
+  assert.deepEqual(books.test,snapshot);
+  assert.equal(books[BACKUP_BOOK_NAME],undefined);
+});

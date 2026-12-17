@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { buildEntryScriptObject } from '../entry/build.mjs';
 import { buildImportPlan, executeImportPlan, executeUninstallWork } from '../entry/src/core.js';
 import { attachHostBridge } from '../entry/src/bridge.js';
-import { getOtaStatus, isHostGenerating } from '../entry/src/ota.js';
+import { checkOfficialOta, fetchOfficialOtaDelta, getOtaStatus, isHostGenerating } from '../entry/src/ota.js';
 import { BACKUP_BOOK_NAME, loadCurrentLedger } from '../entry/src/store.js';
 import { BUILTIN_AVATARS } from '../shared/card-catalog.js';
 import { avatarKey, normalizeSpirit } from '../shared/parts.js';
@@ -102,6 +102,52 @@ function createMockHostEnvironment() {
 
   return { host: createStHost(mockWin), mockWin, vars, books };
 }
+
+test('封面查新和工坊检查不会给尚在导入的主书或备份书写入空数组', async () => {
+  const main = '约会大作战·主书';
+  for (const situation of ['names-late', 'empty', 'unavailable', 'unbound', 'names-api-missing']) {
+    const {host, mockWin, books} = createMockHostEnvironment();
+    const th = mockWin.TavernHelper;
+    const calls = [];
+    if (situation === 'names-late') th.getWorldbookNames = () => [];
+    if (situation === 'empty') books[main] = [];
+    if (situation === 'unavailable') th.getWorldbook = () => { throw Error('read failed'); };
+    if (situation === 'unbound') th.getCharacterWorldbookNames = () => ({primary:null});
+    if (situation === 'names-api-missing') { delete th.getWorldbookNames; delete books[main]; }
+    const before = structuredClone(books);
+    for (const key of ['createWorldbook', 'replaceWorldbook', 'updateWorldbookWith']) th[key] = (...args) => calls.push([key, args[0]]);
+    mockWin.SillyTavern = {getContext:()=>({loadWorldInfo:()=>({entries:{}}), saveWorldInfo:(n)=>calls.push(['disk',n])})};
+    host.fetchJson = () => { calls.push(['network']);return {hasUpdate:true}; };
+    const result = await checkOfficialOta(host, 'https://example.test');
+    assert.equal(result.hasUpdate, false, situation);
+    assert.match(result.blockedReason,/主世界书|导入角色卡的世界书/);
+    await assert.rejects(fetchOfficialOtaDelta(host,'https://example.test'),/主世界书|导入角色卡的世界书/);
+    await assert.rejects(applyOfficialOta(host,makeSampleOtaDelta('1.9.4')), /主世界书|导入角色卡的世界书/);
+    assert.deepEqual(calls,[],situation);
+    assert.deepEqual(books,before);
+  }
+});
+
+test('书名列表延迟后恢复时，查新重读主书，不用空结果替代玩家资料', async () => {
+  const {host, mockWin, books} = createMockHostEnvironment();
+  const th = mockWin.TavernHelper, primary = Object.keys(books)[0];
+  let visible = false;
+  th.getWorldbookNames = () => visible ? [primary] : [];
+  const saved = structuredClone(books);
+  const writes = [];
+  th.createWorldbook = name => writes.push(name);
+  host.fetchJson = (_url, init) => {
+    const {hashes} = JSON.parse(init.body);
+    assert.equal(Object.keys(hashes.entries).length,1);
+    return {hasUpdate:true, current:{cardVersion:'1.9.4'}};
+  };
+  const check = () => checkOfficialOta(host,'https://example.test');
+  assert.match((await check()).blockedReason,/主世界书/);
+  visible = true;
+  assert.equal((await check()).hasUpdate,true);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(books,saved);
+});
 
 test('真实助手深合并变量时，回退删除本书 OTA 台账，其他全局变量与其他书不动', async () => {
   const { host, mockWin, vars } = createMockHostEnvironment();
@@ -314,7 +360,7 @@ test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡�
     },
   };
 
-  const buttonHandlers = new Map();
+  const buttonHandlers = new Map(), lifecycle = new Map();
   let replaceButtonsCalled = 0;
   const scriptWin = {
     parent: hostWin,
@@ -327,10 +373,12 @@ test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡�
     replaceScriptButtons: () => {
       replaceButtonsCalled++;
     },
-    addEventListener: () => {},
+    addEventListener: (type,fn) => lifecycle.set(type,fn),
+    removeEventListener: (type,fn) => { if (lifecycle.get(type)===fn) lifecycle.delete(type); },
   };
 
   const { api, cleanup } = startWorkshopEntry(scriptWin);
+  assert.deepEqual([...lifecycle.keys()],['pagehide']);
 
   // 1) 进卡瞬间：零 replaceScriptButtons、零 body 浮层节点、原卡 __DAL_ART_URL__ 与 __DAL_CG_CATALOG_OVERRIDE__ 完全零触碰
   assert.equal(replaceButtonsCalled, 0);
@@ -363,7 +411,9 @@ test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡�
     'packaged:https://birdimage.kdns.fr/PicGo/DateaLive/panel/chat-avatars/compact/tohka_winter-1d9c51426e.webp',
   );
 
+  lifecycle.get('pagehide')();
   cleanup();
+  assert.equal(lifecycle.size, 0);
   assert.equal(appendedNodes.length, 0);
   assert.equal(buttonHandlers.size, 0);
 });
@@ -592,9 +642,13 @@ test('已导入页热更防死循环与真实状态守卫', () => {
   assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
   assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
   assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
-  assert.ok(indexHtml.includes('/js/main.js?v=191'), 'index.html 应带版本参数破除边缘 JS 缓存');
-  assert.ok(mainSrc.includes('./views/imports.js?v=191'), 'main.js 应同步破除 imports.js 边缘缓存');
-  assert.ok(mainSrc.includes('./views/guide.js?v=191'), '换卡指南应加载当前补丁说明');
+  assert.ok(indexHtml.includes('/js/main.js?v=194'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(mainSrc.includes('./views/imports.js?v=194'), 'main.js 应同步破除 imports.js 边缘缓存');
+  assert.ok(mainSrc.includes('./views/guide.js?v=194'), '换卡指南应加载当前补丁说明');
+  const guide = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'guide.js'), 'utf8');
+  assert.match(guide, /P-v1\.9\.4 · 更新与换卡指南/);
+  assert.match(guide, /0 条.*刷新酒馆[\s\S]*备份.*导入角色卡的世界书.*覆盖同名书/);
+  assert.match(guide, /重新处理变量/);
 });
 
 test('多角色扩展导入精确保留「角色名 ↔ 头像」归属，卸载后干净回收', async () => {
@@ -1825,4 +1879,144 @@ test('主卡开场同步直接使用模块，即使脚本只有几十字节且�
     assert.equal(readFileSync(join(root,'opening/base',name),'utf8'), value + '\n');
   }
   assert.equal(JSON.parse(readFileSync(join(root,'tools/base-meta.json'),'utf8')).baseVersion, '9.2.7');
+});
+
+test('开局档满时新增和工坊批量导入都保留原件，同槽更新与置顶继续可用', async()=>{
+  const {upsertSaveSlot,loadSavesStore}=await import('../entry/src/saves.js');
+  const {host}=createMockHostEnvironment();
+  for(let i=0;i<29;i++)await upsertSaveSlot(host,{slotId:'a'+i,name:'原档'+i,draft:{i}});
+  const pack={work:{id:'s1',title:'开局合集',version:'1'},parts:['甲','乙'].map((name,ord)=>({ord,kind:'save',op:'add',name,data:{name,draft:{name}}}))};
+  await assert.rejects(executeImportPlan(host,buildImportPlan(host,pack)),/30|存档已满/);
+  assert.equal(loadSavesStore(host).slots.length,29);
+  await upsertSaveSlot(host,{slotId:'lastManual',name:'满格',draft:{}});
+  await assert.rejects(upsertSaveSlot(host,{slotId:'overflow',draft:{}}),/30|存档已满/);
+  await upsertSaveSlot(host,{slotId:'a1',name:'更新',draft:{}});
+  await upsertSaveSlot(host,{isLast:true,draft:{ok:true}});
+  const all=loadSavesStore(host);
+  assert.equal(all.slots.at(-1).id,'a0');
+  assert.equal(all.slots.find(r=>r.id==='a1').name,'更新');
+  assert.equal(all.last.draft.ok,true);
+  const denied=createMockHostEnvironment();
+  denied.mockWin.localStorage.setItem=()=>{throw Error('full')};
+  delete denied.mockWin.TavernHelper.insertOrAssignVariables;
+  await assert.rejects(upsertSaveSlot(denied.host,{name:'不可写',draft:{}}),/保存|存储/);
+});
+
+test('工坊写备份时区分乐观缓存和磁盘，拒写不改主书，列表陈旧不新建同名空书',async()=>{
+  for(const fault of ['stale','silent','network','none']){
+    const {host,mockWin,books}=createMockHostEnvironment(), th=mockWin.TavernHelper;
+    const primary='约会大作战·主书',before=structuredClone(books[primary]);
+    books[BACKUP_BOOK_NAME]=[{name:'已存旧备份',content:'不能误删'}];
+    const disk=structuredClone(books);
+    mockWin.SillyTavern={getContext:()=>({
+      getRequestHeaders:()=>({}),loadWorldInfo:async name=>({entries:books[name]}),
+      async saveWorldInfo(name,data){
+        if(name===BACKUP_BOOK_NAME&&fault==='silent')return;
+        if(name===BACKUP_BOOK_NAME&&fault==='network')throw Error('模拟断网');
+        disk[name]=structuredClone(data.entries);
+      }
+    })};
+    mockWin.fetch=async(path,opts)=>{
+      assert.equal(path,'/api/worldinfo/get');
+      const {name}=JSON.parse(opts.body);
+      return {ok:true,json:async()=>({entries:structuredClone(disk[name])})};
+    };
+    if(fault==='stale')th.getWorldbookNames=()=>[primary];
+    const run=()=>applyOfficialOta(host,makeSampleOtaDelta('1.9.4'));
+    if(fault==='none'){
+      assert.equal((await run()).ok,true);
+      assert.ok(disk[BACKUP_BOOK_NAME].some(e=>e.name.includes('[ota-backup]')));
+      await rollbackOfficialOta(host,primary);
+    }else{
+      await assert.rejects(run);
+      assert.deepEqual(disk[primary],before);
+      assert.equal((await loadCurrentLedger(host,primary)).ota,undefined);
+    }
+    assert.equal(disk[BACKUP_BOOK_NAME][0].content,'不能误删');
+  }
+});
+
+test('停用后手改也留档，找不到目标和空主书不登记幽灵作品',async()=>{
+  const {host,books}=createMockHostEnvironment(),primary='约会大作战·主书',name=books[primary][0].name;
+  const work={id:'disable',title:'测试',version:1,wbMode:'merge'};
+  const part={ord:0,kind:'entry',op:'disable',name,targetKey:name,targetName:name,data:{}};
+  const plan=p=>buildImportPlan(host,{work,parts:[p]});
+  await executeImportPlan(host,plan(part));
+  books[primary][0].content='新增笔记';
+  await executeUninstallWork(host,work.id);
+  assert.equal(books[primary][0].content,'原版狂三内容');
+  assert.ok(books[primary].some(e=>e.name.startsWith('【卸载留档】')&&!e.enabled&&e.content==='新增笔记'));
+  await assert.rejects(executeImportPlan(host,plan({...part,targetKey:'缺失的原件',targetName:'缺失的原件'})),/未找到/);
+  books[primary]=[];
+  await assert.rejects(executeImportPlan(host,plan({...part,op:'add',data:{name:'新地点',content:'附加'}})),/主世界书/);
+  assert.deepEqual(books[primary],[]);
+  assert.equal((await loadCurrentLedger(host,primary)).installed[work.id],undefined);
+});
+
+test('普通模组升级写脚本失败，连同备份、手改、本地槽位与台账恢复到升级前',async()=>{
+  const {host,books,mockWin,vars}=createMockHostEnvironment(),primary='约会大作战·主书',name=books[primary][0].name;
+  const script={id:'addon-1',type:'script',name:'自己的助手',content:'// 旧设置',enabled:false,data:{}};
+  await mockWin.TavernHelper.replaceScriptTrees([script]);
+  const work={id:'work-2',title:'本局试验',version:'1',wbMode:'merge'};
+  const plan=ver=>buildImportPlan(host,{work:{...work,version:ver},parts:[
+    {ord:0,kind:'entry',op:'replace',name,targetKey:name,targetName:name,data:{name,content:'替换'+ver}},
+    {ord:1,kind:'script',op:'replace',name:script.name,targetKey:script.id,targetName:script.name,data:{...script,content:'// 新版'+ver}},
+    {ord:2,kind:'save',op:'add',name:'测试开场',data:{name:'测试开场',draft:{flag:ver}}}
+  ]});
+  await executeImportPlan(host,plan('1'));
+  books[primary][0].content='自己写的';
+  const before=structuredClone({books,vars,scripts:await host.getCharScripts()});
+  const save=host.saveCharScripts;
+  host.saveCharScripts=async()=>{throw Error('拒绝写脚本')};
+  for(const change of [()=>executeImportPlan(host,plan('2')),()=>executeUninstallWork(host,work.id)]){
+    await assert.rejects(change(),/拒绝写脚本/);
+    assert.deepEqual({books,vars,scripts:await host.getCharScripts()},before);
+  }
+  host.saveCharScripts=save;
+  await executeUninstallWork(host,work.id);
+  assert.equal(books[primary][0].content,'原版狂三内容');
+  assert.equal((await host.getCharScripts())[0].content,script.content);
+});
+
+test('酒馆缓存显示空书但磁盘已有备份时只读提示，保存读回仅重排字段不算失败',async()=>{
+  const {host,mockWin,books}=createMockHostEnvironment();
+  const existing=[{uid:6,content:'备份信息',name:'备份',enabled:false}];
+  let writes=0;
+  books[BACKUP_BOOK_NAME]=[];
+  mockWin.SillyTavern={getContext:()=>({
+    getRequestHeaders:()=>({}),loadWorldInfo:async name=>({entries:books[name]}),
+    async saveWorldInfo(){writes++}
+  })};
+  mockWin.fetch=async()=>({ok:true,json:async()=>({entries:existing.map(e=>Object.fromEntries(Object.entries(e).reverse()))})});
+  await assert.rejects(host.ensureWorldbook(BACKUP_BOOK_NAME,{create:true}),/刷新酒馆/);
+  assert.equal(writes,0);
+  books[BACKUP_BOOK_NAME]=structuredClone(existing);
+  await host.saveWorldbook(BACKUP_BOOK_NAME,books[BACKUP_BOOK_NAME]);
+  assert.equal(writes,1);
+  books['约会大作战·主书']=[];
+  const result=await checkOfficialOta(host,'https://example.test');
+  assert.equal(result.hasUpdate,false);
+  assert.match(result.blockedReason,/还有 1 条.*刷新酒馆/);
+  assert.doesNotMatch(result.blockedReason,/导入角色卡的世界书/);
+});
+
+test('宿主沿用同一数组时，普通模组后续步骤失败仍能恢复书与脚本',async()=>{
+  const {host,books}=createMockHostEnvironment(),primary='约会大作战·主书',name=books[primary][0].name;
+  const scripts=[{id:'addon-2',type:'script',name:'自用脚本',content:'// 旧',enabled:false,data:{}}];
+  const original=structuredClone({rows:books[primary],scripts});
+  host.getCharScripts=()=>scripts;
+  let fail=true;
+  host.saveCharScripts=async rows=>{
+    scripts.splice(0,scripts.length,...rows);
+    if(fail){fail=false;throw Error('脚本已变，保存失败')}
+  };
+  const read=host.ensureWorldbook,save=host.saveWorldbook;
+  host.ensureWorldbook=(book,opt)=>book===primary?books[primary]:read(book,opt);
+  host.saveWorldbook=(book,rows)=>book===primary?books[primary].splice(0,books[primary].length,...rows):save(book,rows);
+  const plan=buildImportPlan(host,{work:{id:'mutable',version:'1',wbMode:'merge'},parts:[
+    {ord:0,kind:'entry',op:'replace',name,targetKey:name,targetName:name,data:{name,content:'替换正文'}},
+    {ord:1,kind:'script',op:'replace',name:scripts[0].name,targetKey:scripts[0].id,targetName:scripts[0].name,data:{...scripts[0],content:'// 新'}}
+  ]});
+  await assert.rejects(executeImportPlan(host,plan),/保存失败/);
+  assert.deepEqual({rows:books[primary],scripts},original);
 });

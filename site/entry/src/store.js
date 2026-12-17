@@ -98,15 +98,27 @@ export async function loadCurrentLedger(host, primaryBook) {
 }
 
 // 脚本保存明确抛错时，还原事务开始前的原始格式（含未迁移的扁平台账）。
-export function captureLedger(host) {
-  const value = clone(host.readGlobalVar(LEDGER_VAR, null) ?? null);
+export function captureLedger(host, key = LEDGER_VAR, backup = LEDGER_LS) {
+  const value = clone(host.readGlobalVar(key, null) ?? null);
   let local;
-  try { local = host.win.localStorage?.getItem(LEDGER_LS); } catch {}
+  try { local = host.win.localStorage?.getItem(backup); } catch {}
   return async () => {
-    await host.writeGlobalVar(LEDGER_VAR, value);
-    if (local === null) host.win.localStorage?.removeItem?.(LEDGER_LS);
-    else if (local !== undefined) host.win.localStorage?.setItem(LEDGER_LS, local);
+    await host.writeGlobalVar(key, value);
+    if (local === null) host.win.localStorage?.removeItem?.(backup);
+    else if (local !== undefined) host.win.localStorage?.setItem(backup, local);
   };
+}
+
+export async function saveWithBackup(host, key, backup, value, label) {
+  host.beforeStoreWrite?.(key, backup);
+  const wrote = await host.writeGlobalVar(key, value);
+  try {
+    if (!host.win.localStorage?.setItem) throw new Error();
+    host.win.localStorage.setItem(backup, JSON.stringify(value));
+  } catch {
+    if (wrote === false) throw new Error(label + '保存失败，酒馆全局变量和本地存储均不可用。');
+    try { host.win.localStorage?.removeItem?.(backup); } catch {}
+  }
 }
 
 export async function saveLedger(host, ledger) {
@@ -115,14 +127,7 @@ export async function saveLedger(host, ledger) {
   currentBooks.set(host, bookName);
   const current = clone({ ...ledger, bookName });
   const next = { ...root, books: { ...root.books, [bookName]: current } };
-  const wroteVar = await host.writeGlobalVar(LEDGER_VAR, next);
-  try {
-    if (wroteVar === false && !host.win.localStorage?.setItem) throw new Error('工坊台账保存失败，酒馆全局变量和本地存储均不可用。');
-    host.win.localStorage?.setItem(LEDGER_LS, JSON.stringify(next));
-  } catch (err) {
-    if (!wroteVar) throw err;
-    try { host.win.localStorage?.removeItem?.(LEDGER_LS); } catch {}
-  }
+  await saveWithBackup(host, LEDGER_VAR, LEDGER_LS, next, '工坊台账');
   return current;
 }
 
@@ -143,7 +148,7 @@ export function modBackups(host, ledger) {
   let dirty = false;
   return {
     async open({ kind, targetKey, book }) {
-      if (!entries) entries = [...await host.ensureWorldbook(BACKUP_BOOK_NAME)];
+      if (!entries) entries = [...await host.ensureWorldbook(BACKUP_BOOK_NAME, { create: true })];
       const owner = book && book !== ledger.bookName ? [ledger.bookName, book] : ledger.bookName;
       const name = backupEntryName(owner, kind, targetKey, ledger);
       const layerName = '[layers] ' + name;

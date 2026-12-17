@@ -1,5 +1,7 @@
 // 酒馆宿主适配层（兼容标准 SillyTavern 网页端、TavernHelper 4.11+ 脚本沙箱 iframe 与移动端 TauriTavern / Android WebView）。
 
+import { stableStringify } from '../../shared/parts.js';
+
 export function resolveHostWindow(scriptWin = globalThis) {
   try {
     const parent = scriptWin?.parent;
@@ -76,14 +78,28 @@ export function createStHost(scriptOrHostWin = globalThis) {
     }
   };
 
+  async function readNativeBook(name) {
+    const ctx = getCtx();
+    if (!ctx?.getRequestHeaders || !ctx.loadWorldInfo || !ctx.saveWorldInfo || !win.fetch) return null;
+    const response = await win.fetch('/api/worldinfo/get', {
+      method:'POST', cache:'no-store', headers:ctx.getRequestHeaders(), body:JSON.stringify({name}),
+    });
+    const book = response.ok && await response.json();
+    if (!book?.entries || typeof book.entries !== 'object') throw new Error('无法确认世界书「' + name + '」的保存状态。');
+    return book;
+  }
+
   const flushWorldbookToDisk = async bookName => {
-    try {
-      const ctx = getCtx();
-      if (typeof ctx?.loadWorldInfo === 'function' && typeof ctx?.saveWorldInfo === 'function') {
-        const data = await ctx.loadWorldInfo(bookName);
-        if (data) await ctx.saveWorldInfo(bookName, data, true);
-      }
-    } catch {}
+    const ctx = getCtx();
+    if (typeof ctx?.loadWorldInfo !== 'function' || typeof ctx?.saveWorldInfo !== 'function') return;
+    const data = await ctx.loadWorldInfo(bookName);
+    if (!data?.entries) throw new Error('无法读取「' + bookName + '」的待保存内容。');
+    const result = await ctx.saveWorldInfo(bookName, data, true);
+    if (result === false || result?.ok === false) throw new Error('保存世界书「' + bookName + '」失败。');
+    // ST 1.19 puts new contents in cache even when the server refuses the POST.
+    const confirmed = await readNativeBook(bookName);
+    if (confirmed && stableStringify(confirmed.entries) !== stableStringify(data.entries))
+      throw new Error('世界书「' + bookName + '」写入未确认，请检查连接后重试。');
   };
 
   const isTauri = Boolean(
@@ -201,20 +217,41 @@ export function createStHost(scriptOrHostWin = globalThis) {
     return { primary: null, additional: [] };
   }
 
-  async function ensureWorldbook(bookName) {
+  // A card can be bound before ST refreshes world_names. A missing name
+  // must never authorize a write during a probe, a preview or a rollback.
+  async function ensureWorldbook(bookName, { create = false } = {}) {
     const getNames = api('getWorldbookNames');
     const createBook = api('createWorldbook');
     const getBook = api('getWorldbook');
     if (!getBook) throw new Error('未检测到酒馆助手（TavernHelper）世界书接口');
-    const names = (await getNames?.()) || [];
-    if (!names.includes(bookName) && createBook) {
-      await createBook(bookName, []);
+    const names = await getNames?.();
+    if (Array.isArray(names) && !names.includes(bookName)) {
+      if (!create || !createBook || bookName === (await getCharBookNames()).primary) {
+        throw new Error('世界书列表尚未就绪或未找到指定书，请确认主世界书已导入后重试。');
+      }
+      // A missing backup name can be the same list-refresh race as the
+      // primary book. Never replace a nonempty file with a blank template.
+      const existing = await readNativeBook(bookName);
+      if (existing && Object.keys(existing.entries).length) {
+        await getCtx()?.updateWorldInfoList?.();
+        if (!(await getNames()).includes(bookName)) throw new Error('已有同名世界书，酒馆列表仍在刷新，请稍后重试。');
+        return ensureWorldbook(bookName);
+      }
+      const created = await createBook(bookName, []);
+      if (created === false) throw new Error('世界书列表已变化，请刷新后重试。');
       await flushWorldbookToDisk(bookName);
     }
     // 助手把正则触发词读作宿主窗口的 RegExp。入快照前恢复为 /表达式/标志，
     // 否则 JSON 序列化会把它变成 {}，写回后变为字面量 [object Object]。
     const asText = key => Object.prototype.toString.call(key) === '[object RegExp]' ? String(key) : key;
-    return ((await getBook(bookName)) || []).map(entry => {
+    const rows = await getBook(bookName);
+    if (!Array.isArray(rows)) throw new Error('无法读取世界书，请刷新后重试。');
+    if (!rows.length) {
+      const file = await readNativeBook(bookName);
+      const count = file && Object.keys(file.entries).length;
+      if (count) throw Object.assign(new Error('酒馆显示 0 条，但「' + bookName + '」文件中还有 ' + count + ' 条。请保留草稿，刷新酒馆后重试，无需重新导入。'), {storedEntries:count});
+    }
+    return rows.map(entry => {
       const strategy = entry.strategy;
       if (!strategy) return entry;
       const next = { ...strategy };

@@ -102,7 +102,13 @@ export function alignEntries(layout, list, mods, frame, hash) {
     }
   }
   for (const [name, def] of layout?.known || []) {
-    const e = originals.get(name);
+    // 差分写完仍无正本时，Helper 可能只返回了一份移号、停用且无来源的原条目。
+    // 只在这里给单份条目对齐编号。写正文时仍跳过异号停用副本。
+    let e = originals.get(name);
+    if (!e) {
+      const matches = list.filter(row => row?.name === name);
+      if (matches.length === 1 && !metadata(matches[0])) e = matches[0];
+    }
     if (!e || mods.addedEntries.has(name)) continue;
     const dal = metadata(e);
     reserved.set(def.uid, e);
@@ -135,8 +141,11 @@ export function checkLayout(list, expected, withSlots) {
     }
   }
   if (withSlots) {
-    for (const name of PROTECTED_OPENING_ENTRY_NAMES) {
-      if (!list.some(e => e.name === name)) throw new Error('主世界书缺少本局资料「' + name + '」。');
+    const uids = [...PROTECTED_OPENING_UIDS];
+    for (const [i, name] of [...PROTECTED_OPENING_ENTRY_NAMES].entries()) {
+      if (!list.some(e => e.name === name && Number(e.uid) === uids[i])) {
+        throw new Error('开局需要本局资料「' + name + '」在 ' + uids[i] + ' 号。请先核对绑定的主世界书，已保留现有条目。');
+      }
     }
   }
 }
