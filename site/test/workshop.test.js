@@ -124,6 +124,8 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
             name: '星野纱雾',
             codename: 'Stargazer',
             angel: '天球仪',
+            demon: '晦星', demonAbility: '遮断星光', inverseDress: '暗色星纱',
+            startForm: 'inverse', inversePowerTier: 'SS',
             avatar: imgUp.hash,
             ability: '引力折射',
           },
@@ -141,6 +143,13 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
   const bundle = await fetch(`${base}/api/works/${pubRes.id}/bundle`).then(r => r.json());
   assert.equal(bundle.work.id, pubRes.id);
   assert.ok(bundle.images[imgUp.hash]?.length > 100);
+  const sp = bundle.parts.find(p => p.kind === 'spirit').data;
+  assert.equal(sp.angel, '天球仪');
+  assert.equal(sp.demon, '晦星');
+  assert.equal(sp.demonAbility, '遮断星光');
+  assert.equal(sp.inverseDress, '暗色星纱');
+  assert.equal(sp.startForm, 'inverse');
+  assert.equal(sp.inversePowerTier, 'SS');
 
   // 4. 乐观锁：旧 revision 更新应返回 409
   const verOk = await fetch(`${base}/api/works/${pubRes.id}/versions`, {
@@ -360,4 +369,36 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
   assert.equal(deltaRes.deltaCounts.scripts, 2, '应精准下发改动的面板脚本与新增/更新的工坊脚本');
   assert.equal(deltaRes.entries[0].name, '[角色] 时崎狂三');
   assert.equal(deltaRes.entries.some(e => e.name === '[本局] 玩家资料'), false, '绝不下发 [本局] 存档槽');
+
+  // 10. 玩家曾热更到 1.9.0 后手动还原旧世界书（clientHashes 仍为 1.6.0-test 官方哈希）→ POST ota-check 必须检测并解锁重新同步
+  const restoreCheck = await fetch(`${base}/api/originals/ota-check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cardVer: '1.9.0', hashes: clientHashes }),
+  }).then(r => r.json());
+  assert.equal(restoreCheck.hasUpdate, true, '手动还原旧世界书后，即使台账版本为 1.9.0 也应重新解锁热更');
+  assert.equal(restoreCheck.manualRestoreDetected, true);
+
+  // 11. 玩家在 1.9.0 最新世界书基础上自行手改了 1 条条目 → 不应误报版本回退，且差分包应标记 likelyUserModified
+  const latestBundle = await fetch(`${base}/api/originals/ota-bundle`).then(r => r.json());
+  const handEditedHashes = {
+    entries: Object.fromEntries(latestBundle.entries.map(e => [e.name, e.hash])),
+    regexes: Object.fromEntries(latestBundle.regexes.map(r => [r.id, r.hash])),
+    scripts: Object.fromEntries(latestBundle.scripts.map(s => [s.id, s.hash])),
+  };
+  handEditedHashes.entries['[角色] 时崎狂三'] = 'f'.repeat(64);
+  const editedCheck = await fetch(`${base}/api/originals/ota-check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cardVer: '1.9.0', hashes: handEditedHashes }),
+  }).then(r => r.json());
+  assert.equal(editedCheck.hasUpdate, false, '仅手改条目不应误报发现新版本');
+  assert.equal(editedCheck.driftCounts?.userModifiedEntries, 1);
+
+  const editedDelta = await fetch(`${base}/api/originals/ota-bundle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cardVer: '1.9.0', hashes: handEditedHashes }),
+  }).then(r => r.json());
+  assert.equal(editedDelta.entries[0]?.likelyUserModified, true);
 });

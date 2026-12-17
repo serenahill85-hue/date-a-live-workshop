@@ -229,7 +229,10 @@
         '<span>创意工坊</span><span class="dal-sub-badge" id="wsCoverBadge" hidden>0</span></button>' +
         '<button type="button" class="dal-sub-btn" id="btnOpenSaves">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z"/></svg>' +
-        '<span>读取存档</span></button>';
+        '<span>读取存档</span></button>' +
+        '<button type="button" class="dal-sub-btn" id="btnOpenGuide">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>' +
+        '<span>迁移指南</span></button>';
       if (titleActions && titleActions.parentNode) {
         titleActions.after(subRow);
       } else if (titleWrap) {
@@ -273,6 +276,84 @@
       doc.getElementById('btnOpenWorkshop').addEventListener('click', function () {
         openWorkshopUI(otaPendingLabel ? { path: '/imports' } : {});
       });
+
+      var GUIDE_SHOTS = [
+        {
+          title: '① 0 楼开场 · 卡巴拉生命树建档',
+          desc: '正常导入后 0 楼自动渲染为交互封面与十质点生命树（不该只显示纯文本）。',
+          url: 'https://birdimage.kdns.fr/PicGo/DateaLive/guide/guide-01-opening-1dce1b3261.webp',
+        },
+        {
+          title: '② 正文楼层 · 顶部状态栏与对白立绘卡',
+          desc: '顶部悬浮时间/地点 HUD，角色说话自动配半身立绘卡（琴里自动识别黑白发带）。',
+          url: 'https://birdimage.kdns.fr/PicGo/DateaLive/guide/guide-02-novel-8afb5e8c2d.webp',
+        },
+        {
+          title: '③ 右侧面板 · 故事章节与双态小手机',
+          desc: '点悬浮球可切故事章节图、天宫市地图与小手机（短信/动态/相册/排障自检）。',
+          url: 'https://birdimage.kdns.fr/PicGo/DateaLive/guide/guide-03-panel-d83c2090c4.webp',
+        },
+        {
+          title: '④ Gal 剧场 · 全幅立绘舞台与逐拍演出',
+          desc: '支持逐拍对白、多表情立绘、背景音乐与行动选项，随时可切回小说视图。',
+          url: 'https://birdimage.kdns.fr/PicGo/DateaLive/guide/guide-04-gal-103d1ec59f.webp',
+        },
+      ];
+
+      var guideDlg = doc.createElement('dialog');
+      guideDlg.id = 'dalGuideDialog';
+      guideDlg.className = 'dal-ws-dialog';
+      guideDlg.setAttribute('aria-label', '三分钟迁移与美化验收指南');
+      doc.body.appendChild(guideDlg);
+
+      function openGuideDialog() {
+        var resolveUrl = function (u) {
+          return (win.__DAL_ART_URL__ && win.__DAL_ART_URL__(u)) || u;
+        };
+        guideDlg.innerHTML =
+          '<header class="dal-editor-head" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+          '<h2 style="margin:0;font-size:18px">三分钟迁移与美化验收指南</h2>' +
+          '<button type="button" class="dal-text-action" id="btnCloseGuideDlg">关闭</button>' +
+          '</header>' +
+          '<div style="max-height:70vh;overflow-y:auto;padding-right:4px;font-size:13px;line-height:1.65;color:inherit">' +
+          '<h3 style="margin:6px 0 8px;font-size:14.5px">一、正常美化应该长什么样（四图对照）</h3>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px">' +
+          GUIDE_SHOTS.map(function (item) {
+            return (
+              '<figure style="margin:0;border:1px solid rgba(157,128,65,0.28);border-radius:8px;overflow:hidden;background:rgba(15,18,28,0.06)">' +
+              '<img src="' + esc(resolveUrl(item.url)) + '" alt="' + esc(item.title) + '" loading="lazy" style="display:block;width:100%;aspect-ratio:16/10;object-fit:cover;background:#141824">' +
+              '<figcaption style="padding:7px 9px"><strong style="display:block;font-size:12.5px">' + esc(item.title) + '</strong>' +
+              '<span style="font-size:11.8px;opacity:0.82">' + esc(item.desc) + '</span></figcaption></figure>'
+            );
+          }).join('') +
+          '</div>' +
+          '<h3 style="margin:10px 0 6px;font-size:14.5px">二、换新卡版本三步无损迁移</h3>' +
+          '<ol style="margin:0 0 14px;padding-left:18px">' +
+          '<li><strong>迁聊天与小手机记录（只需 1 个 .jsonl）</strong>：在旧卡左下角菜单点「导出聊天 (.jsonl)」，切到新版本角色卡后点「导入聊天」。正文楼层、MVU 变量、<strong>小手机短信与朋友圈动态全都存在 .jsonl 里</strong>，无需单独拆文件。</li>' +
+          '<li><strong>复用开局资料与工坊扩展</strong>：新开局直接点封面「读取存档」即可载入上次开局设定；旧档若装过工坊原创精灵/扩展，点「创意工坊 → 已导入」即可校验或一键同步。</li>' +
+          '<li><strong>跨设备 / 换浏览器带走自裁头像与相册</strong>：同浏览器换卡无需操作；换电脑或清缓存前，打开卡内「小手机 → 设置 → 迁移与本地个性化备份」，一键导出 JSON 到新设备导入即可。</li>' +
+          '</ol>' +
+          '<h3 style="margin:10px 0 6px;font-size:14.5px">三、30 秒常见异常自救</h3>' +
+          '<ul style="margin:0 0 6px;padding-left:18px">' +
+          '<li><strong>0 楼只有纯文字、没有开场界面</strong>：确认已安装启用 <strong>Tavern Helper（酒馆助手）</strong> 与 <strong>Regex</strong>，并在酒馆正则面板勾选「允许局部正则」，随后刷新页面或新开对话。</li>' +
+          '<li><strong>首楼冲上 15 万+ Token</strong>：确认已安装启用 <strong>ST-Prompt-Template（EJS 模板）</strong>（未装时条件战斗档不会自动裁剪），且不要把世界书里多卷 <code>[剧情]</code> 全改成蓝灯常亮；进局后可在「小手机 → 设置 → 关于与排障」查看实时环境自检。</li>' +
+          '<li><strong>手改过世界书又想热更</strong>：工坊热更会自动跳过你手改过的条目，并把官方新版另存到备份书供对照；若手动还原过旧世界书，在「创意工坊 → 已导入」点「校验 / 重新同步」即可重更。</li>' +
+          '</ul>' +
+          '</div>';
+        var closeBtn = guideDlg.querySelector('#btnCloseGuideDlg');
+        if (closeBtn) {
+          closeBtn.onclick = function () {
+            guideDlg.close();
+          };
+        }
+        if (typeof guideDlg.showModal === 'function') guideDlg.showModal();
+        else guideDlg.setAttribute('open', 'open');
+      }
+
+      var openGuideBtn = (subRow.querySelector && subRow.querySelector('#btnOpenGuide')) || doc.getElementById('btnOpenGuide');
+      if (openGuideBtn) {
+        openGuideBtn.addEventListener('click', openGuideDialog);
+      }
 
       // --- 2. 挂载跨聊天「读取存档」弹窗与 P7「保存存档 / 发布到工坊」 ---
       var savesDlg = doc.createElement('dialog');
@@ -552,6 +633,10 @@
         var d = getDraft();
         var hit = findActiveCustomByName(name);
         if (!hit) return;
+        if (d.npcEditor && d.npcEditor.id === hit.id) {
+          if (characters.editorDirty()) d.npcEditor.id = '';
+          else d.npcEditor = null;
+        }
         d.customSpirits = (d.customSpirits || []).filter(function (x) {
           return x.id !== hit.id;
         });
@@ -564,6 +649,8 @@
       function openWsSpiritDossier(item) {
         var sp = item.spirit || item;
         var active = findActiveCustomByName(sp.name);
+        var differentForm = active && item.source !== 'draft' &&
+          (core.hasInverse(active) || core.hasInverse(sp)) && core.profileText(active) !== core.profileText(sp);
         var isOpening = Boolean(active && getDraft().openingSpirit === active.id);
         var avaUrl = resolveAvatarSrc(win, sp.avatar, sp.diskAvatar);
         var activeCount = (getDraft().customSpirits || []).length;
@@ -572,7 +659,10 @@
           ['识别代号', sp.codename ? '<' + sp.codename + '>' : ''],
           ['显现天使', sp.angel],
           ['神威灵装', sp.dress],
-          ['灵力阶位', sp.powerTier ? sp.powerTier + ' 阶' : ''],
+          [core.hasInverse(sp) ? '常态战力' : '灵力阶位', sp.powerTier ? sp.powerTier + ' 阶' : ''],
+          ['开局形态', core.formLabel(sp)],
+          ['魔王名称', sp.demon],
+          ['反转战力', core.validInverseTier(sp.inversePowerTier) ? sp.inversePowerTier + '级' : ''],
         ].filter(function (r) { return r[1]; });
 
         var longFields = [
@@ -581,11 +671,16 @@
           ['身世背景', sp.background],
           ['核心能力', sp.ability],
           ['限制与代价', sp.limit],
+          ['魔王权能', sp.demonAbility],
+          ['反转灵装', sp.inverseDress],
+          ['反转人格', sp.inversePersonality],
+          ['反转诱因', sp.inverseTrigger],
+          ['反转限制与代价', sp.demonLimit],
         ].filter(function (r) { return r[1]; });
 
         spDlg.innerHTML =
           '<header class="dal-editor-head" style="display:flex;justify-content:space-between;align-items:center">' +
-          '<span style="font-size:12px;letter-spacing:.12em;color:#8f6f2a">' + (item.source === 'workshop' ? 'WORKSHOP SPIRIT · 工坊导入' : 'CUSTOM SPIRIT · 本地自建') + '</span>' +
+          '<span style="font-size:12px;letter-spacing:.12em;color:#8f6f2a">' + (item.source === 'draft' ? '本局档案' : item.source === 'workshop' ? 'WORKSHOP SPIRIT · 工坊导入' : 'CUSTOM SPIRIT · 本地自建') + '</span>' +
           '<button type="button" class="dal-text-action" id="btnCloseWsSp">返回</button>' +
           '</header>' +
           '<div class="dal-ws-dossier-top">' +
@@ -602,6 +697,7 @@
           longFields.map(function (r) { return '<div class="full"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>'; }).join('') +
           '</dl>' +
           '<div class="dal-editor-actions" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">' +
+          (differentForm ? '<p class="dal-hint" style="flex-basis:100%">同名角色在本局另有设定。选择初始精灵会沿用本局档案，扮演则采用此处的角色库版本。</p>' : '') +
           '<button type="button" class="dal-btn major" id="btnWsChooseInit">' + (isOpening ? '已设为初始精灵 · 继续建档' : '选择她为初始精灵') + '</button>' +
           '<button type="button" class="dal-btn ghost" id="btnWsToggleJoin">' + (active ? '移出本局 (' + activeCount + '/3)' : '加入本局参战 (' + activeCount + '/3)') + '</button>' +
           '<button type="button" class="dal-text-action" id="btnWsPlayAs">扮演这位精灵</button>' +
@@ -632,8 +728,9 @@
 
         spDlg.querySelector('#btnWsPlayAs').onclick = function () {
           var d = getDraft();
-          d.playerKind = 'custom';
+          characters.switchPlayerKind('custom');
           d.playerSpirit = Object.assign(core.profile(sp), { name: sp.name });
+          d.playerSealer = false;
           d.nameOverride = sp.name;
           d.name = sp.name;
           if (sp.avatar) d.playerAvatar = sp.avatar;
@@ -788,7 +885,10 @@
               '</span>';
 
             node.onclick = function () {
-              openWsSpiritDossier(libHit || { source: 'draft', spirit: ac });
+              // The tree represents this save. A same-name library copy can have a different form.
+              openWsSpiritDossier({ source: 'draft', spirit: Object.assign({}, ac, {
+                diskAvatar: libHit && libHit.spirit && libHit.spirit.diskAvatar
+              }) });
             };
             treeWrap.appendChild(node);
           });

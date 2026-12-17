@@ -2,7 +2,7 @@
 import { REPLACE_ONLY_ENTRY_NAMES } from '../shared/card-catalog.js';
 import { analyzeCode } from '../shared/codeflags.js';
 import { avatarKey, checkTargetGuard, isCoreTarget, partBrief, partName } from '../shared/parts.js';
-import { partHash } from './original.js';
+import { workPartHash as partHash } from './original.js';
 
 export function compareParsedUpload(index, parsed) {
   const items = [];

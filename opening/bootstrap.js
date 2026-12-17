@@ -117,6 +117,7 @@
       return window.localStorage;
     },
     getDraft: getDraft,
+    getSection: function () { return wizardCtrl?.currentSection(); },
     onStatus: function (msg, err) {
       startCtrl.draftStatus(msg, err);
     },

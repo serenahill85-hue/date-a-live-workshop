@@ -14,6 +14,7 @@ import {
   PROTECTED_OPENING_ENTRY_NAMES,
   REPLACE_ONLY_ENTRY_NAMES,
 } from './card-catalog.js';
+import { analyzeCode } from './codeflags.js';
 
 export const KINDS = ['spirit', 'save', 'avatar', 'cg', 'entry', 'regex', 'script'];
 export const OPS = ['add', 'replace', 'disable'];
@@ -101,7 +102,9 @@ function text(v, max, what) {
 }
 
 function noTemplateMacro(s, what) {
-  if (/\{\{|<%/.test(s)) throw new PartError(`${what}不能包含模板指令（{{ 或 <%）`);
+  if (/\{\{(?!\s*(?:user|char)\s*\}\})|<%/i.test(s) || analyzeCode('entry', { content: s }).flag !== 'none') {
+    throw new PartError(`${what}不能包含脚本或模板指令，可以用 {{user}}、{{char}}、<user> 和 <char>`);
+  }
   return s;
 }
 
@@ -156,10 +159,43 @@ export function isCoreTarget(kind, op, targetKey, targetName = '') {
 export const avatarKey = (roleName, variant = '') => `${oneLine(roleName, 48)}|${oneLine(variant, 24)}`;
 
 // --- 1. 原创精灵（spirit） ---
+// Optional v1 extension. Legacy records omit the entire block, including the default form.
+export const INVERSE_FIELDS = {
+  demon: '魔王名称', demonAbility: '魔王权能', inverseDress: '反转灵装',
+  inversePersonality: '反转人格', inverseTrigger: '反转诱因', demonLimit: '反转限制与代价',
+};
+export const INVERSE_TIERS = ['', 'SS', 'SSS'];
+
+export function normalizeInverse(raw) {
+  const out = {};
+  for (const [k, label] of Object.entries(INVERSE_FIELDS)) {
+    const source = raw[k] ?? raw[label] ?? (k === 'demon' ? raw.魔王 : '');
+    if (source == null || source === '') continue;
+    if (typeof source !== 'string') throw new PartError(label + '须为纯文字');
+    const value = noTemplateMacro(text(source, k === 'demon' ? 48 : LIMITS.spiritText, label).trim(), label);
+    if (value) out[k] = k === 'demon' ? oneLine(value, 48) : value;
+  }
+  const tier = raw.inversePowerTier ?? raw.反转战力;
+  if (tier && INVERSE_TIERS.includes(tier)) out.inversePowerTier = tier;
+  const form = raw.startForm ?? raw.开局形态;
+  if (form === 'inverse' || form === '反转状态' || form === '反转') out.startForm = 'inverse';
+  return out;
+}
+
+// 与角色卡 opening-seed.js 的角色变量键保持一致。角色库和上传入口共用。
+export function checkSpiritName(name) {
+  if (typeof name !== 'string' || !name || name.trim() !== name ||
+      /^_|^\d+$|^\.{1,2}$|^(?:prototype|constructor)$|["\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name)) {
+    throw new PartError('角色姓名不能是纯数字、保留字段、以下划线开头，或含双引号、反斜线和控制字符。');
+  }
+}
+
 export function normalizeSpirit(raw) {
   if (!isObj(raw)) throw new PartError('角色资料格式不对');
   const name = noTemplateMacro(oneLine(raw.name ?? raw.姓名, 24), '角色姓名');
   if (!name) throw new PartError('请填写角色姓名');
+  checkSpiritName(raw.name ?? raw.姓名);
+  checkSpiritName(name);
   if (BUILTIN_CANON_NAMES.has(name)) {
     throw new PartError(`原创精灵不能与原作角色「${name}」重名（如需修改原作角色请使用世界书替换或头像包）`);
   }
@@ -173,8 +209,10 @@ export function normalizeSpirit(raw) {
     ability: noTemplateMacro(text(raw.ability ?? raw.核心能力 ?? raw.能力, LIMITS.spiritText, '核心能力').trim(), '核心能力'),
     limit: noTemplateMacro(text(raw.limit ?? raw.限制或代价 ?? raw.代价, LIMITS.spiritText, '限制或代价').trim(), '限制或代价'),
   };
-  if (![fields.appearance, fields.personality, fields.background, fields.ability, fields.limit].some(Boolean)) {
-    throw new PartError(`角色「${name}」至少需要填写一项设定（外貌、性格、背景、核心能力或限制）`);
+  const inverse = normalizeInverse(raw);
+  if (![fields.appearance, fields.personality, fields.background, fields.ability, fields.limit].some(Boolean)
+      && !Object.keys(INVERSE_FIELDS).some(key => inverse[key])) {
+    throw new PartError(`角色「${name}」至少需要填写一项设定（外貌、性格、背景、能力、限制或反转设定）`);
   }
   const powerTier = POWER_TIERS.includes(String(raw.powerTier ?? '')) ? String(raw.powerTier ?? '') : '';
   const encounter = ['s1', 's2', 's3'].includes(String(raw.encounter ?? '')) ? String(raw.encounter) : '';
@@ -188,6 +226,7 @@ export function normalizeSpirit(raw) {
   return {
     name,
     ...fields,
+    ...inverse,
     powerTier,
     encounter,
     aliases,
@@ -210,6 +249,13 @@ export function sanitizeDraftForPublish(rawDraft) {
   }
   // 清理仅属于本机 IndexedDB 的私有临时头像引用（保留 preset:* 与随包分发的工坊头像）
   if (typeof d.playerAvatar === 'string' && /^avatar:r-/.test(d.playerAvatar)) d.playerAvatar = '';
+  if (isObj(d.playerSpirit)) {
+    // Never apply NPC name restrictions to the player of a saved opening.
+    const inverse = normalizeInverse(d.playerSpirit);
+    for (const key of [...Object.keys(INVERSE_FIELDS), ...Object.values(INVERSE_FIELDS),
+      'inversePowerTier', 'startForm', '反转战力', '开局形态', '魔王']) delete d.playerSpirit[key];
+    Object.assign(d.playerSpirit, inverse);
+  }
   if (Array.isArray(d.customSpirits)) {
     if (d.customSpirits.length > 3) throw new PartError('单份开局存档最多包含 3 位本局原创精灵');
     d.customSpirits = d.customSpirits.map((sp, i) => {
@@ -368,6 +414,11 @@ const keyList = v =>
     .filter(k => k.trim())
     .slice(0, LIMITS.keys);
 
+function secondaryKeys(e) {
+  const second = e.strategy?.keys_secondary ?? e.strategy?.secondary_keys;
+  return keyList(Array.isArray(second) ? second : second?.keys ?? e.keysecondary ?? e.secondary_keys);
+}
+
 export function normalizeEntry(e) {
   if (!isObj(e)) throw new PartError('世界书条目格式不对');
   const s = isObj(e.strategy) ? e.strategy : {};
@@ -384,7 +435,7 @@ export function normalizeEntry(e) {
     strategy: {
       type: ['constant', 'selective', 'vectorized'].includes(s.type) ? s.type : 'selective',
       keys: keyList(s.keys ?? e.key ?? e.keys),
-      keys_secondary: { logic: LOGIC.includes(second.logic) ? second.logic : 'and_any', keys: keyList(second.keys ?? e.keysecondary) },
+      keys_secondary: { logic: LOGIC.includes(second.logic) ? second.logic : 'and_any', keys: secondaryKeys(e) },
       scan_depth: s.scan_depth == null || s.scan_depth === 'same_as_global' ? 'same_as_global' : int(s.scan_depth, 0, 1000, 'same_as_global'),
     },
     position: {
@@ -494,6 +545,9 @@ export function partBrief(kind, data) {
     return {
       codename: data.codename,
       angel: data.angel,
+      ...(data.demon ? { demon: data.demon } : {}),
+      ...(data.startForm === 'inverse' ? { startForm: 'inverse' } : {}),
+      ...(data.inversePowerTier ? { inversePowerTier: data.inversePowerTier } : {}),
       dress: data.dress,
       powerTier: data.powerTier,
       personality: data.personality.slice(0, 120),
@@ -536,7 +590,13 @@ export function partBrief(kind, data) {
 
 export function contentOf(kind, data) {
   if (kind === 'entry') {
-    const { enabled, addMemo, ...rest } = data;
+    // Use the same native fields on both sides. Helper also returns a local UID,
+    // extension metadata and implicit defaults. They do not express an edit.
+    let row = data;
+    if (data?.strategy && data?.position && typeof data?.content === 'string') {
+      try { row = normalizeEntry(data); } catch { /* Oversize local edits must remain distinguishable. */ }
+    }
+    const { enabled, addMemo, uid, extra, extensions, ...rest } = row;
     return rest;
   }
   if (kind === 'regex') {
@@ -545,6 +605,12 @@ export function contentOf(kind, data) {
   }
   if (kind === 'script') {
     const { id, enabled, data: _data, export_with, info, ...rest } = data;
+    // MVU adds local convenience actions after startup. These aren't a new
+    // release. All other buttons and the script body still participate.
+    if (id === 'dal-mvu-loader-v1' && Array.isArray(rest.button?.buttons)) {
+      const localActions = new Set(['重新读取初始变量', '快照楼层', '重演楼层', '清除旧楼层变量']);
+      rest.button = { ...rest.button, buttons: rest.button.buttons.filter(b => !localActions.has(b.name)) };
+    }
     return rest;
   }
   return data;
@@ -557,8 +623,19 @@ export function stableStringify(value) {
   return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
 }
 
-export function hashInput(kind, data) {
+// 模组投稿和卸载仍需识别纯元数据改动，并兼容旧作品对照值。
+export function workHashInput(kind, data) {
   return `${kind}:${stableStringify(contentOf(kind, data))}`;
+}
+
+// OTA 仅把正文、主副触发词的变化视为玩家手改。不要裁掉正文里的空格或空行。
+export function hashInput(kind, data) {
+  if (kind !== 'entry') return workHashInput(kind, data);
+  return 'entry:' + stableStringify({
+    content: String(data.content ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, ''),
+    keys: keyList(data.strategy?.keys ?? data.key ?? data.keys),
+    secondary_keys: secondaryKeys(data),
+  });
 }
 
 /** 根据作品内含部件推算所属分区（主分区 + 全部命中分区） */

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ENTRY_SCRIPT_ID, ENTRY_SCRIPT_NAME, PROTECTED_OPENING_ENTRY_NAMES } from '../shared/card-catalog.js';
 import {
   PartError,
+  INVERSE_FIELDS,
   normalizeAvatar,
   normalizeCg,
   normalizeEntry,
@@ -198,7 +199,8 @@ const looksLikeSpiritPack = o =>
   (o.format === '约战精灵包' ||
     o.格式 === '约战精灵包' ||
     Array.isArray(o.spirits) ||
-    ('name' in o && ('angel' in o || 'codename' in o || 'dress' in o || 'ability' in o) && !('content' in o)));
+    (('name' in o || '姓名' in o) && ('angel' in o || 'codename' in o || 'dress' in o || 'ability' in o ||
+      '魔王' in o || Object.entries(INVERSE_FIELDS).some(([k, label]) => k in o || label in o)) && !('content' in o)));
 const looksLikeSavePack = o =>
   isObj(o) &&
   (o.format === '约战开局存档' ||

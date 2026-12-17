@@ -31,7 +31,6 @@
         <button class="dal-btn" id="btnResume" type="button" hidden>继续</button>
         <button class="dal-btn" id="btnStart" type="button">自定义开局</button>
         <button class="dal-btn" id="btnClassic" type="button" title="五河士道 · 4月10日初遇十香">经典开局</button>
-        <button class="dal-btn" id="btnInheritProfile" type="button" aria-describedby="draftNotice" hidden>沿用上局资料</button>
       </div>
       <p class="dal-draft-notice" id="draftNotice" role="status" aria-live="polite"></p>
     </div>
@@ -324,10 +323,11 @@
   </section>
 
   <!-- ============ P5 姓名与身份 ============ -->
-  <section class="dal-page" id="page-p5">
+  <section class="dal-page" id="page-p5" data-identity-view="main">
     <header class="dal-pagehead">
       <div class="no">建档 · 其三</div>
-      <h2>你的名字，与你的<em>身份</em></h2>
+      <h2 id="identityTitle" tabindex="-1">你的名字，与你的<em>身份</em></h2>
+      <h2 id="identityPartTitle" tabindex="-1" hidden></h2>
       <p class="lead">选择你在天宫市的身份。</p>
       <button class="dal-btn ghost" type="button" id="btnFillProfile" hidden>填入上局人设</button>
     </header>
@@ -366,7 +366,7 @@
         </label>
         <label class="dal-card" data-id="classmate"><input type="radio" name="identity" value="classmate">
           <div class="ttl"><span class="nm">同班同学</span></div>
-          <div class="desc">普通人的视角，与承担使命的那个人共享同一段日常。</div>
+          <div class="desc">同在来禅高中二年四班，每天抬头不见低头见。</div>
         </label>
         <label class="dal-card" data-id="osananajimi"><input type="radio" name="identity" value="osananajimi">
           <div class="ttl"><span class="nm">青梅竹马</span></div>
@@ -384,10 +384,6 @@
           <div class="ttl">自由创建</div>
           <div class="desc">从身份到身世，全部由你书写。</div>
         </label>
-      </div>
-      <div class="dal-switch dal-familiar-switch" id="familiarContactRow" hidden>
-        <input type="checkbox" id="swFamiliarContacts">
-        <label for="swFamiliarContacts" id="lblFamiliarContacts">开局点亮亲友通讯录（首回合即可在小手机发消息）</label>
       </div>
     </div>
 
@@ -408,7 +404,33 @@
       <p class="dal-profile-readout" id="canonPlayerProfile"></p>
     </div>
 
-    <div class="dal-field">
+    <div class="dal-field" id="coexistAgencyPanel" hidden>
+      <span class="dal-grouphead" id="protagRoleHead">原主角本局戏份与主导权</span>
+      <div class="dal-cards" role="radiogroup" aria-labelledby="protagRoleHead" id="protagRoleCards">
+        <label class="dal-card" data-protag-role="background"><input type="radio" name="protagRole" value="background">
+          <div class="ttl">主视角归我 · 退居日常</div>
+          <div class="desc">你为唯一破局与羁绊主导；未获你主动邀请，原主角不闯入战斗、邂逅或约会现场抢戏说教。</div>
+        </label>
+        <label class="dal-card" data-protag-role="co-star"><input type="radio" name="protagRole" value="co-star">
+          <div class="ttl">双主角并肩 · 玩家优先</div>
+          <div class="desc">原主角会主动搭话、照顾家人和同伴，也有自己的主意和约定。你的感情和去向由你决定。</div>
+        </label>
+        <label class="dal-card" data-protag-role="target"><input type="radio" name="protagRole" value="target">
+          <div class="ttl">核心互动 / 攻略对象</div>
+          <div class="desc">原主角与你保持高频交集与真挚情感回应，适合反向攻略原主角或深度演绎对手戏。</div>
+        </label>
+      </div>
+      <div class="dal-switch dal-familiar-switch" id="playerSealerRow" hidden>
+        <input type="checkbox" id="swPlayerSealer">
+        <label for="swPlayerSealer" id="lblPlayerSealer">开场时只有我能封印精灵（原主角身世不变，没有封印体质）</label>
+      </div>
+      <div class="dal-switch dal-familiar-switch" id="protagFocusRow" hidden>
+        <input type="checkbox" id="swProtagFocus">
+        <label for="swProtagFocus" id="lblProtagFocus">将原主角设为本局初始相遇与攻略焦点（支持献吻共生或不封印的对等相恋）</label>
+      </div>
+    </div>
+
+    <div class="dal-field" id="knowledgeField">
       <label class="lab" for="inpKnowledge">开场时，你已经知道些什么？（选填）</label>
       <textarea class="dal-textarea" id="inpKnowledge" aria-describedby="knowledgeHint"
         placeholder="例如：我见过一次空间震，听过「精灵」这个名字。"></textarea>
@@ -417,7 +439,7 @@
 
     <div class="dal-nav">
       <button class="dal-btn ghost" data-goto="p4">返回</button>
-      <button class="dal-btn" data-next="p5">下一步</button>
+      <button class="dal-btn" id="identityNext" data-next="p5">下一步</button>
     </div>
   </section>
 
@@ -425,12 +447,13 @@
   <section class="dal-page" id="page-p6">
     <header class="dal-pagehead">
       <div class="no">建档 · 其四</div>
-      <h2 id="openingTitle" tabindex="-1"><span id="openingTitleBase">选择</span><em id="openingTitleEm">开场方式</em></h2>
+      <h2 id="openingModeTitle" tabindex="-1">本局模式与<em>起点</em></h2>
+      <h2 id="openingTitle" tabindex="-1" hidden><span id="openingTitleBase">选择</span><em id="openingTitleEm">开场方式</em></h2>
     </header>
 
     <div class="dal-alert" id="alert-p6" role="alert" aria-live="polite"></div>
 
-    <div class="dal-story-setup">
+    <div class="dal-story-setup" id="openingSetup">
       <fieldset class="dal-story-group" id="openingStoryMode">
         <legend class="dal-grouphead">本局模式</legend>
         <div class="dal-cards dal-story-options">
@@ -455,8 +478,17 @@
         <legend class="dal-grouphead">自由攻略起点</legend>
         <div class="dal-cards dal-story-options" id="freeOriginChoices"></div>
       </fieldset>
-      <fieldset class="dal-story-group" id="spinoffBgField">
-        <legend class="dal-grouphead">外传世界挂载（可选）</legend>
+      <div class="dal-switch dal-familiar-switch" id="familiarContactRow" hidden>
+        <input type="checkbox" id="swFamiliarContacts">
+        <label for="swFamiliarContacts" id="lblFamiliarContacts">开局点亮亲友通讯录（首回合即可在小手机发消息）</label>
+      </div>
+      <div class="dal-switch">
+        <input type="checkbox" id="customHistory" aria-controls="historyText">
+        <label for="customHistory">自定义前史（只保留身份自带关系）</label>
+      </div>
+      <textarea id="historyText" class="dal-textarea" aria-label="本局前史" placeholder="例如，和十香是邻居，尚未见过其他精灵。" hidden></textarea>
+      <details class="dal-adv dal-opening-fold" id="spinoffBgField">
+        <summary id="spinoffSummary">外传世界挂载（可选）</summary>
         <div class="dal-spinoff-bg-grid">
           <div class="dal-field dal-spinoff-bg-item">
             <label class="lab" for="selSpinoffRedblack">《赤黑新章》邻界十域</label>
@@ -468,7 +500,7 @@
           </div>
         </div>
         <p class="dal-hint" id="spinoffBgHint">邻界地点与人物平时提及即响应；挂载后额外常驻外传角色速览，并解锁对应里世界奇遇。</p>
-      </fieldset>
+      </details>
     </div>
 
     <div id="openingChoices">
@@ -484,6 +516,11 @@
     </div>
 
     <div id="presetScenePanel" hidden>
+      <div class="dal-switch">
+        <input type="checkbox" id="customDate" aria-controls="presetDate">
+        <label for="customDate">自定义日期</label>
+        <input class="dal-input" id="presetDate" type="date" min="0001-01-01" max="9999-12-31" aria-label="预设开场日期" hidden>
+      </div>
       <div class="dal-cards dal-preset-list" role="group" aria-label="选择预设开场白">
         <button type="button" class="dal-card has-scene-art" data-scene="s1">
           <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
@@ -523,14 +560,14 @@
           placeholder="例：五月的连休结束前夜，我在便利店打着零工。收银机旁的小电视正播着空间震的特别报道……"></textarea>
         <div class="dal-hint" id="sceneCount">0 字</div>
       </div>
-      <div class="dal-field" id="freePlaceField">
-        <span class="dal-grouphead">开场所在地点（可选 · 联动四尺度地图自动落针）</span>
+      <details class="dal-adv dal-opening-fold" id="freePlaceField">
+        <summary id="freePlaceSummary">开场所在地点（可选）</summary>
         <div class="dal-place-pills" id="freePlacePills" role="group" aria-label="快速指定开场地点"></div>
         <div class="dal-place-picker-bar">
           <select class="dal-input dal-place-select" id="selFreePlaceCatalog" aria-label="从全图据点目录选择开场地点"></select>
           <input class="dal-input dal-place-custom" id="inpFreePlace" type="text" placeholder="或手动输入地点（如：现世·日本·天宫市·精灵公寓）" aria-label="自定义开场地点">
         </div>
-      </div>
+      </details>
     </div>
     <div class="dal-assist-entry" id="openingAssistEntry" hidden><button class="dal-btn ghost" id="btnAssistOpening" type="button">先试写一稿</button><p class="dal-hint">AI 拟写的正文可以改好再采用。</p></div>
     <p class="dal-encounter-note" id="sceneEncounterNote" role="status" aria-live="polite" hidden></p>
@@ -552,7 +589,9 @@
 
     <div class="dal-nav">
       <button class="dal-btn ghost" id="backToIdentity" data-goto="p5">返回</button>
+      <button class="dal-btn ghost" id="backToOpeningMode" type="button" hidden>返回</button>
       <button class="dal-btn ghost" id="backToOpeningChoices" type="button" hidden>返回开场方式</button>
+      <button class="dal-btn" id="continueOpeningMode" type="button">继续</button>
       <button class="dal-btn" id="openingNext" data-next="p6" hidden>下一步</button>
     </div>
   </section>
@@ -622,6 +661,7 @@
         </div>
       </div>
     </fieldset>
+
     <details class="dal-adv" id="sumOpeningBody" open>
       <summary id="sumOpeningLabel">开场白</summary>
       <p class="dal-opening-message" id="sumOpeningText"></p>
@@ -648,6 +688,14 @@
     </div>
     <p class="dal-posted-meta" id="openingPostedMeta" hidden></p>
     <p id="openingPostedStatus" role="status"></p>
+    <details class="dal-opening-body" id="openingReview" hidden>
+      <summary>回看开场与本局设定</summary>
+      <p class="dal-hint">这里只读。复制或另存后，可用于新聊天，当前聊天不会改变。</p>
+      <p class="dal-opening-message" id="openingReviewText"></p>
+      <button type="button" class="dal-btn ghost" id="btnCopyPosted">复制开场与设定</button>
+      <button type="button" class="dal-btn ghost" id="btnSavePosted" hidden>另存为新局配置</button>
+      <p class="dal-hint" role="status" id="openingReviewStatus"></p>
+    </details>
     <p class="dal-posted-guide">右下角星盘悬浮球可随时打开<strong>小手机</strong>、<strong>天宫市地图</strong>与<strong>剧情推进</strong>。</p>
     <div class="dal-posted-actions" id="openingPostedActions">
       <button class="dal-btn ghost" id="btnOpeningReply" type="button" hidden>让 AI 回复</button>

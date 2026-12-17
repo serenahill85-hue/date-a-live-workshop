@@ -1,13 +1,15 @@
 // 原版基准卡（《约会大作战P-v1.6.json》或后续版本）导入、内存索引与官方主卡 OTA 差分热更快照。
-import { BUILTIN_AVATARS, BUILTIN_CGS, ENTRY_SCRIPT_ID, PROTECTED_OPENING_ENTRY_NAMES } from '../shared/card-catalog.js';
+import baselines from './v19-baselines.json' with { type: 'json' };
+import { BUILTIN_AVATARS, BUILTIN_CGS, ENTRY_SCRIPT_ID, PROTECTED_OPENING_ENTRY_NAMES, PROTECTED_OPENING_UIDS } from '../shared/card-catalog.js';
 import { analyzeCode } from '../shared/codeflags.js';
-import { avatarKey, categorizeEntry, hashInput, partName } from '../shared/parts.js';
+import { avatarKey, categorizeEntry, hashInput, partName, workHashInput } from '../shared/parts.js';
 import { tx } from './db.js';
 import { allCardScripts, partsFromCard } from './formats.js';
 import { storeWebpSync } from './images.js';
 import { fail, now, sha256 } from './util.js';
 
 export const partHash = (kind, data) => sha256(hashInput(kind, data));
+export const workPartHash = (kind, data) => sha256(workHashInput(kind, data));
 
 export function normalizeVerString(raw) {
   return String(raw || '')
@@ -39,12 +41,41 @@ export function compareVersions(aRaw, bRaw) {
   return aPre.localeCompare(bPre);
 }
 
+function editionFor(version, edition) {
+  if (edition === 'unified' || edition === 'gal-trial' || edition === 'standard') return edition;
+  if (/-gal\b/i.test(version)) return 'gal-trial';
+  return compareVersions(version, '2.0') >= 0 ? 'unified' : 'standard';
+}
+
+// 已发布的试玩入口不发送 edition，且它的全局台账可能被另一张普通卡改过。
+function editionWarning(target, client) {
+  if (editionFor(target?.cardVersion, target?.edition) !== 'standard') return '';
+  const panel = baselines.panelVersions[client?.scripts?.['dal-panel-terminal-v2']];
+  if (client?.edition === 'gal-trial' || /-gal\b/i.test(client?.cardVer) || panel === '1.8.1-gal') {
+    return '这是 Gal 试玩版。为保留剧场世界书和脚本，本次普通版更新不会写入。请等待 v2.0 合流更新。';
+  }
+  return '';
+}
+
 export function buildOtaSnapshot(card, { label = '', note = '' } = {}) {
   const d = card?.data && typeof card.data === 'object' ? card.data : card;
   const parsed = partsFromCard(card);
   const allScripts = allCardScripts(card);
   const cardVersion = normalizeVerString(d?.character_version || label || '1.8.0');
 
+  const rows = Array.isArray(d?.character_book?.entries) ? d.character_book.entries : [];
+  const rowEdition = rows.find(e => e.extensions?.dal?.edition)?.extensions.dal.edition;
+  const edition = editionFor(cardVersion, d?.extensions?.dal?.edition ?? d?.edition ?? rowEdition);
+  let layout;
+  if (compareVersions(cardVersion, '1.9') >= 0 && (!rows.length || rows.some(e => e.extensions?.dal))) {
+    layout = rows.filter(e => !PROTECTED_OPENING_ENTRY_NAMES.has(e.comment))
+      .map(e => [e.id, e.comment, e.extensions?.dal?.entry_id]);
+    if (!layout.length || layout.some(([uid, name, key]) => !Number.isSafeInteger(uid) || uid < 0 || !name || !key || PROTECTED_OPENING_UIDS.has(uid))
+        || new Set(layout.map(r=>r[0])).size !== layout.length || new Set(layout.map(r=>r[1])).size !== layout.length
+        || new Set(layout.map(r=>r[2])).size !== layout.length) {
+      throw new Error('正式卡世界书条目标识不完整，不能登记');
+    }
+  }
   const entries = parsed.entries.map(e => ({
     name: e.name,
     category: categorizeEntry(e.name),
@@ -73,6 +104,8 @@ export function buildOtaSnapshot(card, { label = '', note = '' } = {}) {
 
   return {
     schemaVersion: 1,
+    edition,
+    ...(layout ? { layout } : {}),
     cardName: parsed.name || d?.name || '约会大作战',
     worldName: d?.extensions?.world || d?.character_book?.name || parsed.name || '约会大作战',
     cardVersion,
@@ -116,7 +149,7 @@ export function originalRowsFromCard(card, { storeImage = null } = {}) {
       ord,
       enabled: kind === 'avatar' || kind === 'cg' ? true : data.enabled !== false,
       data,
-      hash: partHash(kind, data),
+      hash: workPartHash(kind, data),
       size: JSON.stringify(data).length,
       code_flag: code.flag,
     });
@@ -163,10 +196,74 @@ export function originalRowsFromCard(card, { storeImage = null } = {}) {
 
 const indexCache = new Map();
 const otaCache = new Map();
+const historyHashCache = new Map();
 
 export function forgetOriginalCache() {
   indexCache.clear();
   otaCache.clear();
+  historyHashCache.clear();
+}
+
+export function knownOfficialHashes(db, cardId) {
+  if (!cardId) return { originalsCount: 0, entries: new Map(), regexes: new Map(), scripts: new Map() };
+  if (historyHashCache.has(cardId)) return historyHashCache.get(cardId);
+
+  const origRows = db.prepare('SELECT id, ota_json FROM originals WHERE card_id = ? ORDER BY id ASC').all(cardId);
+  const entries = new Map();
+  const regexes = new Map();
+  const scripts = new Map();
+  const addHash = (map, k, h) => {
+    if (!k || !h) return;
+    let set = map.get(k);
+    if (!set) {
+      set = new Set();
+      map.set(k, set);
+    }
+    set.add(h);
+  };
+
+  const partRows = db
+    .prepare(
+      `SELECT o.kind, o.key, o.name, o.hash,
+              CASE WHEN o.kind = 'entry' AND g.ota_json IS NULL THEN o.data END AS entryData
+       FROM original_parts o
+       JOIN originals g ON g.id = o.original_id
+       WHERE g.card_id = ? AND o.kind IN ('entry', 'regex', 'script')`,
+    )
+    .all(cardId);
+  for (const r of partRows) {
+    if (r.kind === 'entry') {
+      addHash(entries, r.name || r.key, r.hash);
+      if (r.entryData) addHash(entries, r.name || r.key, partHash('entry', JSON.parse(r.entryData)));
+    } else if (r.kind === 'regex') addHash(regexes, r.key, r.hash);
+    else if (r.kind === 'script') addHash(scripts, r.key, r.hash);
+  }
+
+  for (const g of origRows) {
+    if (!g.ota_json) continue;
+    try {
+      const snap = JSON.parse(g.ota_json);
+      for (const e of snap?.entries || []) {
+        addHash(entries, e.name, e.hash);
+        if (e.data) addHash(entries, e.name, partHash('entry', e.data));
+      }
+      for (const r of snap?.regexes || []) addHash(regexes, r.id, r.hash);
+      for (const s of snap?.scripts || []) addHash(scripts, s.id, s.hash);
+    } catch {}
+  }
+
+  // 保留旧指纹。coreHashes 来自 card-cloud 1.6～1.9.1 与 1.8.1-gal 试玩，
+  // 逐项使用 entryFromCardBook + partHash('entry')，剔除五个本局槽后按名称去重。
+  if (cardId === 'date-a-live') {
+    for (const table of [baselines.hashes, baselines.coreHashes]) {
+      for (const [name, hashes] of Object.entries(table || {})) {
+        for (const hash of hashes) addHash(entries, name, hash);
+      }
+    }
+  }
+  const out = { originalsCount: origRows.length, entries, regexes, scripts };
+  historyHashCache.set(cardId, out);
+  return out;
 }
 
 export function importOriginal(db, { cardId, cardName, subtitle = '', label, note = '', card, dataDir }) {
@@ -203,6 +300,7 @@ export function importOriginal(db, { cardId, cardName, subtitle = '', label, not
     }
     indexCache.clear();
     otaCache.clear();
+    historyHashCache.clear();
     const counts = {};
     for (const r of rows) counts[r.kind] = (counts[r.kind] ?? 0) + 1;
     const partCount = rows.length;
@@ -254,31 +352,85 @@ export function loadOriginalOta(db, originalId) {
         .map(r => ({ id: r.key, name: r.name, hash: r.hash, bytes: Buffer.byteLength(String(r.data?.content || ''), 'utf8'), data: r.data })),
     };
   }
+  // 兼容历史数据库的全字段指纹，按正文和触发词重算当前包，无需重写数据库。
+  for (const e of snap.entries || []) {
+    if (!e.data) continue;
+    e.hash = partHash('entry', e.data);
+    e.legacyHash = workPartHash('entry', e.data);
+  }
   const out = {
     originalId: row.id,
     createdAt: row.created_at,
     ...snap,
+    edition: editionFor(snap.cardVersion, snap.edition),
   };
   otaCache.set(originalId, out);
   if (otaCache.size > 3) otaCache.delete(otaCache.keys().next().value);
   return out;
 }
 
-export function checkOriginalOta(db, cardId, { cardVer = '' } = {}) {
+export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {}) {
   const orig = currentOriginal(db, cardId);
   if (!orig) return { ok: true, hasUpdate: false, current: null };
   const ota = loadOriginalOta(db, orig.id);
   const latestVer = normalizeVerString(ota?.cardVersion || orig.label);
   const clientVer = normalizeVerString(cardVer);
-  const hasUpdate = Boolean(latestVer && (!clientVer || compareVersions(latestVer, clientVer) > 0));
+  const blockedReason = editionWarning(ota, { ...hashes, cardVer: clientVer });
+  const versionOutdated = Boolean(latestVer && (!clientVer || compareVersions(latestVer, clientVer) > 0));
+
+  let driftCounts = null;
+  let manualRestoreDetected = false;
+  const entryHashes = hashes?.entries && typeof hashes.entries === 'object' ? hashes.entries : null;
+  const regexHashes = hashes?.regexes && typeof hashes.regexes === 'object' ? hashes.regexes : null;
+  const scriptHashes = hashes?.scripts && typeof hashes.scripts === 'object' ? hashes.scripts : null;
+
+  if (ota && entryHashes && Object.keys(entryHashes).length > 0) {
+    const known = knownOfficialHashes(db, cardId);
+    let missingEntries = 0;
+    let outdatedOfficialEntries = 0;
+    let userModifiedEntries = 0;
+    for (const e of ota.entries || []) {
+      if (!e?.name || PROTECTED_OPENING_ENTRY_NAMES.has(e.name)) continue;
+      const curH = entryHashes[e.name];
+      if (!curH) {
+        missingEntries++;
+      } else if (curH !== e.hash && curH !== e.legacyHash) {
+        if (known.entries.get(e.name)?.has(curH)) outdatedOfficialEntries++;
+        else userModifiedEntries++;
+      }
+    }
+    const hasObsolete = Boolean(ota.layout && (
+      baselines.obsolete.some(([,name]) => Object.hasOwn(entryHashes, name) && !ota.layout.some(([,n]) => n === name)) ||
+      (ota.edition === 'standard' && regexHashes?.['094c9621-62b8-4f5a-87e0-5e46f60eacc8']) ||
+      (hashes?.uidByName && ota.layout.some(([uid,name]) => Object.hasOwn(hashes.uidByName, name) && hashes.uidByName[name] !== uid))
+    ));
+    const outdatedRegexes = regexHashes ? (ota.regexes || []).filter(r => regexHashes[r.id] !== r.hash).length : 0;
+    const outdatedScripts = scriptHashes ? (ota.scripts || []).filter(s => scriptHashes[s.id] !== s.hash).length : 0;
+    driftCounts = {
+      missingEntries,
+      outdatedOfficialEntries,
+      userModifiedEntries,
+      regexes: outdatedRegexes,
+      scripts: outdatedScripts,
+    };
+    if (!versionOutdated && (hasObsolete || missingEntries > 0 || outdatedOfficialEntries > 0 || outdatedRegexes > 0 || outdatedScripts > 0)) {
+      manualRestoreDetected = true;
+    }
+  }
+
+  const hasUpdate = !blockedReason && Boolean(versionOutdated || manualRestoreDetected);
   return {
     ok: true,
     hasUpdate,
+    manualRestoreDetected: !blockedReason && manualRestoreDetected,
+    blockedReason,
+    driftCounts,
     clientVer: clientVer || null,
     current: {
       id: orig.id,
       label: orig.label,
       cardVersion: latestVer,
+      edition: ota.edition,
       cardName: ota?.cardName || '约会大作战',
       worldName: ota?.worldName || '',
       note: orig.note || ota?.note || '',
@@ -288,25 +440,81 @@ export function checkOriginalOta(db, cardId, { cardVer = '' } = {}) {
   };
 }
 
+// Older clients match by title and cannot safely retire group entries. Give them
+// the new updater first. The main update still requires the player's confirmation.
+export function needsEntryUpgrade(delta, clientHashes) {
+  if (!delta?.layout || !clientHashes) return false;
+  // 1.9 旧入口只接受原卡名，1.9.1 旧入口还不认识新版指纹和写入顺序。
+  const version = compareVersions(delta.original?.cardVersion, '1.9.1');
+  return clientHashes.layoutVersion !== 1 ||
+    (version >= 0 && clientHashes.layoutPatch !== 1) ||
+    (version > 0 && !(clientHashes.entryHashVersion >= 2));
+}
+export function updaterOnly(delta, clientHashes) {
+  const blockedReason = editionWarning(delta?.original, clientHashes);
+  if (blockedReason) fail(409, 'edition-mismatch', blockedReason);
+  if (!needsEntryUpgrade(delta, clientHashes)) return delta;
+  const target = 'v' + delta.original.cardVersion;
+  const handler = delta.scripts.find(s => s.id === ENTRY_SCRIPT_ID);
+  if (!handler) throw new Error('请刷新酒馆页面，再次打开创意工坊完成 ' + target + ' 更新。');
+  const input = normalizeVerString(clientHashes.cardVer || '');
+  const prior = /^\d+\.\d+(?:\.\d+)?(?:-gal)?$/.test(input) ? input :
+    (baselines.panelVersions[clientHashes.scripts?.['dal-panel-terminal-v2']] || '1.8.4');
+  return {
+    original: { ...delta.original, cardVersion: prior, label: '工坊入口更新（第 1/2 步）',
+      note: '第 1/2 步只更新工坊入口。请继续第 2/2 步，同步 ' + target + ' 世界书。若点击无响应，请刷新酒馆页面后再点一次。' },
+    counts: delta.counts, bootstrap: true, updaterOnly: true, targetVersion: delta.original.cardVersion,
+    deltaCounts: { entries: 0, regexes: 0, scripts: 1, cgs: 0, userModifiedEntries: 0 },
+    entries: [], userModifiedEntries: [], regexes: [], scripts: [handler], cgs: [],
+  };
+}
+
 export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
   const orig = currentOriginal(db, cardId);
   if (!orig) return null;
   const ota = loadOriginalOta(db, orig.id);
   if (!ota) return null;
 
+  const blockedReason = editionWarning(ota, clientHashes);
+  if (blockedReason) fail(409, 'edition-mismatch', blockedReason);
+  const known = knownOfficialHashes(db, cardId);
+  const latestVer = normalizeVerString(ota.cardVersion || orig.label);
+  const clientVer = normalizeVerString(clientHashes?.cardVer || '');
+  const sameOrNewerClient = Boolean(clientVer && latestVer && compareVersions(clientVer, latestVer) >= 0);
+
   const entryHashes = clientHashes?.entries && typeof clientHashes.entries === 'object' ? clientHashes.entries : null;
   const regexHashes = clientHashes?.regexes && typeof clientHashes.regexes === 'object' ? clientHashes.regexes : null;
   const scriptHashes = clientHashes?.scripts && typeof clientHashes.scripts === 'object' ? clientHashes.scripts : null;
 
-  const changedEntries = entryHashes ? ota.entries.filter(e => entryHashes[e.name] !== e.hash) : ota.entries;
+  const changedEntries = (entryHashes ? ota.entries.filter(e => {
+    const local = entryHashes[e.name];
+    return !local || (local !== e.hash && local !== e.legacyHash);
+  }) : ota.entries).map(e => {
+    const knownSet = known.entries.get(e.name);
+    const localHash = entryHashes ? entryHashes[e.name] : null;
+    const isKnownOfficial = Boolean(localHash && knownSet?.has(localHash));
+    const likelyUserModified = Boolean(
+      localHash &&
+        localHash !== e.hash &&
+        !isKnownOfficial &&
+        (known.originalsCount >= 2 || sameOrNewerClient || ota.layout),
+    );
+    return {
+      ...e,
+      knownHashes: knownSet ? [...knownSet] : [e.hash],
+      likelyUserModified,
+    };
+  });
   const changedRegexes = regexHashes ? ota.regexes.filter(r => regexHashes[r.id] !== r.hash) : ota.regexes;
   const changedScripts = scriptHashes ? ota.scripts.filter(s => scriptHashes[s.id] !== s.hash) : ota.scripts;
+  const userModifiedEntries = changedEntries.filter(e => e.likelyUserModified).map(e => e.name);
 
   return {
     original: {
       id: orig.id,
       label: orig.label,
-      cardVersion: normalizeVerString(ota.cardVersion || orig.label),
+      cardVersion: latestVer,
+      edition: ota.edition,
       cardName: ota.cardName,
       worldName: ota.worldName,
       note: orig.note || ota.note || '',
@@ -315,10 +523,18 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
     counts: ota.counts,
     deltaCounts: {
       entries: changedEntries.length,
+      userModifiedEntries: userModifiedEntries.length,
       regexes: changedRegexes.length,
       scripts: changedScripts.length,
       cgs: BUILTIN_CGS.length,
     },
+    userModifiedEntries,
+    ...(ota.layout ? {
+      layout: ota.layout,
+      retired: baselines.obsolete.filter(([,name]) => !ota.layout.some(([,n]) => n === name)).map(([uid, name, id]) => ({
+        uid, name, id, hashes: [...(known.entries.get(name) || [])],
+      })),
+    } : {}),
     entries: changedEntries,
     regexes: changedRegexes,
     scripts: changedScripts,

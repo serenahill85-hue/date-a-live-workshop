@@ -49,7 +49,7 @@ if (embedded && window.parent && window.parent !== window) {
   });
 }
 
-export function callHost(action, payload = {}, timeoutMs = 45_000) {
+export function callHost(action, payload = {}, timeoutMs = 45_000, recoverFromStatus = null) {
   if (!embedded || !window.parent || window.parent === window) {
     return Promise.reject(new Error('请在酒馆角色卡封面点击「创意工坊」打开后再执行此操作'));
   }
@@ -60,10 +60,24 @@ export function callHost(action, payload = {}, timeoutMs = 45_000) {
     const id = requestId();
     // 仅向可精确指定来源的父窗口传递端口。原生自定义协议沿用其父窗口校验。
     const channel = !customSchemeHost && typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    let probe;
     function cleanup() {
       pending.delete(id);
       clearTimeout(timer);
+      clearTimeout(probe);
       channel?.port1.close();
+    }
+    // 入口脚本热重载时会丢失原端口。只读回同一张卡的状态，绝不重发写请求。
+    async function checkResult() {
+      const status = await callHost('status', { otaProbe: true }, 1800).catch(() => null);
+      if (!pending.has(id)) return;
+      const result = status && recoverFromStatus(status);
+      if (result) {
+        cleanup();
+        resolve(result);
+      } else {
+        probe = setTimeout(checkResult, 2000);
+      }
     }
     function receive(msg) {
       if (!msg || msg.ns !== 'dal-workshop' || msg.dir !== 'res' || msg.id !== id || typeof msg.ok !== 'boolean') return;
@@ -74,13 +88,14 @@ export function callHost(action, payload = {}, timeoutMs = 45_000) {
     }
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error('等待酒馆响应超时'));
+      reject(new Error(recoverFromStatus ? '暂未确认写入结果。请刷新酒馆后重开工坊，检查当前版本。' : '等待酒馆响应超时'));
     }, timeoutMs);
     pending.set(id, receive);
     if (channel) channel.port1.onmessage = event => receive(event.data);
     const targetOrigin = customSchemeHost ? '*' : expectedHostOrigin;
     try {
       window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload }, targetOrigin, channel ? [channel.port2] : []);
+      if (recoverFromStatus) probe = setTimeout(checkResult, 2000);
     } catch (error) {
       channel?.port2.close();
       cleanup();

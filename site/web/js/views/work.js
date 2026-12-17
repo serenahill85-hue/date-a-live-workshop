@@ -5,7 +5,7 @@ import { ensureAuth } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
 import { buildHref, navigate } from '../lib/router.js';
 import { BUILTIN_AVATARS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';
-import { KIND_LABEL, OP_LABEL } from '/shared/parts.js';
+import { KIND_LABEL, OP_LABEL, INVERSE_FIELDS, INVERSE_TIERS } from '/shared/parts.js';
 
 const PRESET_AVATAR_MAP = new Map(BUILTIN_AVATARS.map(a => [`preset:${a.key}`, a.artPath]));
 
@@ -225,9 +225,14 @@ export async function renderWork(container, workId, appCtx) {
 export function renderSpiritDossier(sp, fallbackCover = '') {
   if (!sp) return '';
   const encMap = { s1: '早期相遇', s2: '中期介入', s3: '后期终局' };
+  const inverse = sp.startForm === 'inverse';
+  const tier = INVERSE_TIERS.includes(sp.inversePowerTier) ? sp.inversePowerTier : '';
+  const dual = inverse || tier || Object.keys(INVERSE_FIELDS).some(k => sp[k]);
   const rows = [
-    ['灵装', sp.dress],
-    ['灵力阶位', sp.powerTier ? `${sp.powerTier} 阶` : ''],
+    [dual ? '常态灵装' : '灵装', sp.dress],
+    [dual ? '常态战力' : '灵力阶位', sp.powerTier ? `${sp.powerTier} 阶` : ''],
+    ['开局形态', dual ? (inverse ? '反转状态' : '常态') : ''],
+    ['反转战力', tier ? tier + '级' : ''],
     ['登场时机', encMap[sp.encounter] || '自由触发'],
     ['别称', sp.aliases],
   ].filter(([, v]) => v);
@@ -238,6 +243,7 @@ export function renderSpiritDossier(sp, fallbackCover = '') {
     ['身世背景', sp.background],
     ['核心能力', sp.ability],
     ['限制与代价', sp.limit],
+    ...Object.entries(INVERSE_FIELDS).map(([k, label]) => [label, sp[k]]),
   ].filter(([, v]) => v);
 
   return `

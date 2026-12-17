@@ -24,10 +24,12 @@ import { parseUpload } from './formats.js';
 import { HASH64, hasImage, readImage, storeUploadedImage } from './images.js';
 import {
   buildOriginalOtaDelta,
+  updaterOnly,
+  needsEntryUpgrade,
   checkOriginalOta,
   currentOriginal,
   originalIndex,
-  partHash,
+  workPartHash as partHash,
   resolveTarget,
 } from './original.js';
 import { cleanLine, fail, hmac, now, randomId } from './util.js';
@@ -246,6 +248,15 @@ export function workRoutes(router, { db, config, limiter }) {
     return checkOriginalOta(db, config.cardId, { cardVer });
   });
 
+  // 带当前绑定主世界书/正则/脚本实时哈希指纹的深度 OTA 检查（可检测玩家手动切回/还原旧世界书后重新解锁热更）
+  router.post('/api/originals/ota-check', async ctx => {
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
+    ctx.noStore = true;
+    const body = await ctx.json(262_144);
+    const cardVer = String(body?.cardVer || ctx.query.get('cardVer') || '').slice(0, 60);
+    return checkOriginalOta(db, config.cardId, { cardVer, hashes: body?.hashes || null });
+  });
+
   // 拉取官方主卡完整 OTA 热更包（无哈希对照时的只读回退）
   router.get('/api/originals/ota-bundle', ctx => {
     ctx.headers['Access-Control-Allow-Origin'] = '*';
@@ -260,8 +271,16 @@ export function workRoutes(router, { db, config, limiter }) {
     ctx.headers['Access-Control-Allow-Origin'] = '*';
     ctx.noStore = true;
     const body = await ctx.json(262_144);
-    const delta = buildOriginalOtaDelta(db, config.cardId, body?.hashes || {});
+    const rawHashes = body?.hashes && typeof body.hashes === 'object' ? body.hashes : {};
+    const client = { ...rawHashes, cardVer: body?.cardVer || rawHashes.cardVer || '' };
+    const delta = buildOriginalOtaDelta(db, config.cardId, client);
     if (!delta) fail(404, 'no-original', '当前尚未导入原版基准卡');
+    // Clients still using the old entry need the updater even when the stored
+    // script bytes already match but the running iframe has not yet reloaded.
+    if (needsEntryUpgrade(delta, client)) {
+      const full = buildOriginalOtaDelta(db, config.cardId, {});
+      return updaterOnly(full, client);
+    }
     return delta;
   });
 

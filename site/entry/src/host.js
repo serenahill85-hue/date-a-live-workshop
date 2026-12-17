@@ -168,24 +168,24 @@ export function createStHost(scriptOrHostWin = globalThis) {
   }
 
   async function writeGlobalVar(key, value) {
-    try {
-      const assignVars = api('insertOrAssignVariables');
-      if (assignVars) {
-        await assignVars({ [key]: value }, { type: 'global' });
-        await saveSettingsNow();
-        return true;
-      }
-      const updateVars = api('updateVariablesWith');
-      if (updateVars) {
-        await updateVars(vars => {
-          const next = vars && typeof vars === 'object' ? vars : {};
-          next[key] = value;
-          return next;
-        }, { type: 'global' });
-        await saveSettingsNow();
-        return true;
-      }
-    } catch {}
+    // 酒馆助手的 insertOrAssignVariables 会深合并，留下回退已删除的 ota 等字段。
+    // 只替换本次工坊变量的完整值，其余全局变量仍由酒馆保管。
+    const updateVars = api('updateVariablesWith');
+    if (updateVars) {
+      await updateVars(vars => {
+        const next = vars && typeof vars === 'object' ? vars : {};
+        next[key] = value;
+        return next;
+      }, { type: 'global' });
+      await saveSettingsNow();
+      return true;
+    }
+    const assignVars = api('insertOrAssignVariables');
+    if (assignVars) {
+      await assignVars({ [key]: value }, { type: 'global' });
+      await saveSettingsNow();
+      return true;
+    }
     return false;
   }
 
@@ -211,7 +211,19 @@ export function createStHost(scriptOrHostWin = globalThis) {
       await createBook(bookName, []);
       await flushWorldbookToDisk(bookName);
     }
-    return (await getBook(bookName)) || [];
+    // 助手把正则触发词读作宿主窗口的 RegExp。入快照前恢复为 /表达式/标志，
+    // 否则 JSON 序列化会把它变成 {}，写回后变为字面量 [object Object]。
+    const asText = key => Object.prototype.toString.call(key) === '[object RegExp]' ? String(key) : key;
+    return ((await getBook(bookName)) || []).map(entry => {
+      const strategy = entry.strategy;
+      if (!strategy) return entry;
+      const next = { ...strategy };
+      if (Array.isArray(strategy.keys)) next.keys = strategy.keys.map(asText);
+      if (Array.isArray(strategy.keys_secondary?.keys)) {
+        next.keys_secondary = { ...strategy.keys_secondary, keys: strategy.keys_secondary.keys.map(asText) };
+      }
+      return { ...entry, strategy: next };
+    });
   }
 
   async function saveWorldbook(bookName, entries) {

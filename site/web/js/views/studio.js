@@ -7,13 +7,17 @@ import { uploadImageFile } from '../lib/image-webp.js';
 import { buildHref, navigate } from '../lib/router.js';
 import { renderSpiritDossier } from './work.js';
 import { BUILTIN_AVATARS, BUILTIN_SPIRITS } from '/shared/card-catalog.js';
-import { KIND_LABEL, OP_LABEL, POWER_TIERS, ROMANCE_STAGES } from '/shared/parts.js';
+import { KIND_LABEL, OP_LABEL, POWER_TIERS, ROMANCE_STAGES, INVERSE_FIELDS, INVERSE_TIERS, normalizeInverse } from '/shared/parts.js';
 import { buildAiPrompt } from '/shared/ai-protocol.js';
+
+const INVERSE_INPUTS = [...Object.keys(INVERSE_FIELDS), 'startForm', 'inversePowerTier'];
+const SPIRIT_INPUTS = ['name', 'codename', 'angel', 'dress', 'powerTier', 'encounter', 'aliases', 'appearance', 'personality', 'background', 'ability', 'limit', ...INVERSE_INPUTS];
 
 function isSpiritWork(w) {
   if (!w || !Array.isArray(w.parts) || !w.parts.length) return false;
   const spCount = w.parts.filter(p => p.kind === 'spirit').length;
-  return spCount === 1 && w.parts.every(p => p.kind === 'spirit' || p.kind === 'entry');
+  const avCount = w.parts.filter(p => p.kind === 'avatar').length;
+  return spCount === 1 && avCount <= 1 && w.parts.every(p => p.kind === 'spirit' || p.kind === 'entry' || p.kind === 'avatar');
 }
 
 function inferTabFromWork(w) {
@@ -22,10 +26,23 @@ function inferTabFromWork(w) {
   return 'file';
 }
 
+function inferRoleNameFromEntry(entryName, entryContent = '') {
+  const rawTitle = String(entryName || '').trim();
+  const hasRoleTag = /^\[角色\]/.test(rawTitle);
+  const stripped = rawTitle
+    .replace(/^(?:\[[^\]]+\]\s*)+/, '')
+    .replace(/\s*[·・(（].*$/, '')
+    .trim();
+  if (hasRoleTag && stripped) return stripped.slice(0, 24);
+  const bodyMatch = /(?:^|\n)\s*(?:角色|姓名|角色名|本名)[:：]\s*([^\n（(【<]{1,24})/.exec(String(entryContent || ''));
+  if (bodyMatch?.[1]?.trim()) return bodyMatch[1].trim().slice(0, 24);
+  return stripped.slice(0, 24);
+}
+
 /** 从角色世界书条目正文中智能提取建档摘要（仅填充当前尚为空的字段，免去重复手填） */
 function autoFillSpiritFromEntry(spiritForm, entry) {
   if (!entry) return false;
-  const text = String(entry.content || '');
+  const content = String(entry.content || '');
   let changed = false;
   const fill = (key, val, maxLen = 4000) => {
     const clean = String(val || '')
@@ -37,6 +54,23 @@ function autoFillSpiritFromEntry(spiritForm, entry) {
       changed = true;
     }
   };
+
+  // Read explicit inverse labels separately, so a line like “反转灵装” never fills the normal outfit.
+  const text = content.split(/\r?\n/).filter(line => {
+    const m = /^\s*(魔王名称|魔王|魔王权能|反转灵装|反转人格|反转诱因|反转限制与代价|反转战力|开局形态)[:：]\s*(.*)$/.exec(line);
+    if (!m) return true;
+    const [label, val] = [m[1], m[2].trim()];
+    if (label === '反转战力') {
+      const tier = val.replace(/级$/, '');
+      if (INVERSE_TIERS.includes(tier)) fill('inversePowerTier', tier);
+    } else if (label === '开局形态') {
+      if (/^反转(?:状态)?(?:[，。]|$)/.test(val)) fill('startForm', 'inverse');
+    } else {
+      const key = label === '魔王' ? 'demon' : Object.keys(INVERSE_FIELDS).find(k => INVERSE_FIELDS[k] === label);
+      if (key) fill(key, val, key === 'demon' ? 48 : 4000);
+    }
+    return false;
+  }).join('\n');
 
   const nameMatch = /(?:^|\n)\s*(?:姓名|角色名|本名)[:：]\s*([^\n（(【<]{1,24})/.exec(text);
   const rawEntryTitle = String(entry.name || '')
@@ -77,8 +111,8 @@ function autoFillSpiritFromEntry(spiritForm, entry) {
   const limMatch = /(?:^|\n)\s*(?:限制与代价|限制|代价)[:：]\s*([^\n]+(?:\n(?![【<\n])[^\n]+)*)/.exec(text);
   fill('limit', limMatch?.[1], 1200);
 
-  // 若全部五项设定仍为空，取条目正文前段作为建档侧写，确保可直接一键发布
-  if (![spiritForm.appearance, spiritForm.personality, spiritForm.background, spiritForm.ability, spiritForm.limit].some(v => String(v || '').trim())) {
+  // 未提取到常态或反转设定时，取条目正文前段作为建档侧写。
+  if (![spiritForm.appearance, spiritForm.personality, spiritForm.background, spiritForm.ability, spiritForm.limit, ...Object.keys(INVERSE_FIELDS).map(k => spiritForm[k])].some(v => String(v || '').trim())) {
     const plain = text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 300);
     fill('background', plain, 400);
   }
@@ -107,6 +141,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     name: '',
     codename: '',
     angel: '',
+    ...Object.fromEntries(INVERSE_INPUTS.map(key => [key, ''])),
     dress: '',
     powerTier: 'B-A',
     encounter: 's1',
@@ -121,6 +156,10 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     intro: '',
   };
   let spiritEntries = [];
+  let spiritDetailsOpen = false;
+  let inverseOpen = false;
+  // The initial dropdown suggestions are not a user's selection.
+  const touched = new Set();
 
   let artItems = [];
   let artTitle = '';
@@ -175,15 +214,50 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         previewUrl: `/api/images/${p.data.image}.webp`,
       }));
     } else {
-      parsedParts = existingWork.parts.map(p => ({
-        checked: true,
-        kind: p.kind,
-        op: p.op,
-        name: p.name,
-        target_key: p.targetKey,
-        target_alt: p.targetAlt,
-        data: p.data,
-      }));
+      const incomingAvatars = existingWork.parts.filter(p => p.kind === 'avatar' && p.data?.image);
+      const pairedHashes = new Set();
+      const nonAvatarParts = existingWork.parts.filter(p => p.kind !== 'avatar');
+      parsedParts = nonAvatarParts.map(p => {
+        const row = {
+          checked: true,
+          kind: p.kind,
+          op: p.op,
+          name: p.name,
+          target_key: p.targetKey,
+          target_alt: p.targetAlt,
+          data: p.data,
+          pairedAvatar: null,
+        };
+        if (p.kind === 'entry') {
+          const guessedRole = inferRoleNameFromEntry(p.data?.name || p.name, p.data?.content);
+          const hitAv = incomingAvatars.find(
+            a => !pairedHashes.has(`${a.data.roleName}|${a.data.image}`) && a.data?.roleName && (a.data.roleName === guessedRole || String(p.name || '').includes(a.data.roleName)),
+          );
+          if (hitAv) {
+            pairedHashes.add(`${hitAv.data.roleName}|${hitAv.data.image}`);
+            row.pairedAvatar = {
+              roleName: hitAv.data.roleName,
+              variant: hitAv.data.variant || '工坊',
+              image: hitAv.data.image,
+              previewUrl: `/api/images/${hitAv.data.image}.webp`,
+            };
+          }
+        }
+        return row;
+      });
+      for (const av of incomingAvatars) {
+        if (pairedHashes.has(`${av.data.roleName}|${av.data.image}`)) continue;
+        parsedParts.push({
+          checked: true,
+          kind: 'avatar',
+          op: av.op || 'add',
+          name: av.name || `头像 · ${av.data.roleName}`,
+          target_key: av.targetKey,
+          target_alt: av.targetAlt,
+          data: { ...av.data },
+          previewUrl: `/api/images/${av.data.image}.webp`,
+        });
+      }
     }
   }
 
@@ -198,9 +272,10 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         name: s.name || '',
         codename: s.codename || '',
         angel: s.angel || '',
+        ...Object.fromEntries(INVERSE_INPUTS.map(k => [k, typeof s[k] === 'string' ? s[k] : ''])),
         dress: s.dress || '',
-        powerTier: s.powerTier || 'B-A',
-        encounter: s.encounter || 's1',
+        powerTier: s.powerTier || '',
+        encounter: s.encounter ?? 's1',
         aliases: s.aliases || '',
         avatar: String(s.avatar || '').replace(/^avatar:/, '') || spiritForm.avatar,
         appearance: s.appearance || '',
@@ -440,70 +515,106 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             }
           </div>
 
-          <div class="ws-row-2">
-            <div class="ws-field">
-              <label>角色姓名 *</label>
-              <input class="ws-input" name="name" maxlength="24" placeholder="如：流萤（勿与原作精灵重名）" value="${esc(spiritForm.name)}" required>
-            </div>
-            <div class="ws-field">
-              <label>识别代号</label>
-              <input class="ws-input" name="codename" maxlength="32" placeholder="如：Molten Knight · 熔火骑士" value="${esc(spiritForm.codename)}">
-            </div>
-          </div>
-
-          <div class="ws-row-2">
-            <div class="ws-field">
-              <label>显现天使</label>
-              <input class="ws-input" name="angel" maxlength="48" placeholder="如：焚天炽铠（萨姆）" value="${esc(spiritForm.angel)}">
-            </div>
-            <div class="ws-field">
-              <label>神威灵装</label>
-              <input class="ws-input" name="dress" maxlength="80" placeholder="如：神威灵装·十一番" value="${esc(spiritForm.dress)}">
-            </div>
-          </div>
-
-          <div class="ws-row-2">
-            <div class="ws-field">
-              <label>灵力阶位</label>
-              <select class="ws-select" name="powerTier">
-                ${POWER_TIERS.map(t => `<option value="${esc(t)}" ${spiritForm.powerTier === t ? 'selected' : ''}>${t ? `${t} 阶` : '不指定'}</option>`).join('')}
-              </select>
-            </div>
-            <div class="ws-field">
-              <label>推荐登场阶段</label>
-              <select class="ws-select" name="encounter">
-                <option value="s1" ${spiritForm.encounter === 's1' ? 'selected' : ''}>早期相遇</option>
-                <option value="s2" ${spiritForm.encounter === 's2' ? 'selected' : ''}>中期介入</option>
-                <option value="s3" ${spiritForm.encounter === 's3' ? 'selected' : ''}>后期终局</option>
-              </select>
-            </div>
-          </div>
-
           <div class="ws-field">
-            <label>外貌特征（开场建档展示）</label>
-            <textarea class="ws-textarea" name="appearance" placeholder="发色、瞳色、常服与灵装视觉细节…">${esc(spiritForm.appearance)}</textarea>
+            <label>角色姓名 *（若已有完整世界书条目，仅需上传上方「头像 + 条目 JSON」并核对姓名即可直接一键发布，无需拆填下方细分项）</label>
+            <input class="ws-input" name="name" maxlength="24" placeholder="如：流萤（勿与原作精灵重名）" value="${esc(spiritForm.name)}" required>
           </div>
 
-          <div class="ws-field">
-            <label>性格侧写</label>
-            <textarea class="ws-textarea" name="personality" placeholder="说话语气、日常反差、对待人类的态度…">${esc(spiritForm.personality)}</textarea>
-          </div>
+          <details id="spiritExtraDetails" class="ws-companion-box" style="margin-top:4px" ${!spiritEntries.length || spiritDetailsOpen ? 'open' : ''}>
+            <summary style="cursor:pointer;font-weight:600;font-size:13.5px;user-select:none">
+              细分建档项（可选：识别代号 / 天使 / 灵装 / 五维侧写${spiritEntries.length ? ' · 已附带世界书条目，免拆填自动提取' : ''}）
+            </summary>
+            <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+              <div class="ws-row-2">
+                <div class="ws-field">
+                  <label>识别代号（非精灵可填称号/职位或留空）</label>
+                  <input class="ws-input" name="codename" maxlength="32" placeholder="如：Molten Knight · 熔火骑士" value="${esc(spiritForm.codename)}">
+                </div>
+                <div class="ws-field">
+                  <label>常态战力定位</label>
+                  <select class="ws-select" name="powerTier">
+                    ${POWER_TIERS.map(t => `<option value="${esc(t)}" ${spiritForm.powerTier === t ? 'selected' : ''}>${t ? `${t} 阶` : '不指定'}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
 
-          <div class="ws-field">
-            <label>身世背景与相遇契机</label>
-            <textarea class="ws-textarea" name="background" placeholder="现界原因、过往经历、在天宫市的活动轨迹…">${esc(spiritForm.background)}</textarea>
-          </div>
+              <div class="ws-row-2">
+                <div class="ws-field">
+                  <label>常态天使 / 显现装置（可选）</label>
+                  <input class="ws-input" name="angel" maxlength="48" placeholder="如：焚天炽铠（非精灵可填武装或留空）" value="${esc(spiritForm.angel)}">
+                </div>
+                <div class="ws-field">
+                  <label>神威灵装 / 战术着装（可选）</label>
+                  <input class="ws-input" name="dress" maxlength="80" placeholder="如：神威灵装·十一番（可留空）" value="${esc(spiritForm.dress)}">
+                </div>
+              </div>
 
-          <div class="ws-row-2">
-            <div class="ws-field">
-              <label>核心能力</label>
-              <textarea class="ws-textarea" name="ability" placeholder="天使权能与战斗表现…">${esc(spiritForm.ability)}</textarea>
+              <div class="ws-field">
+                <label>推荐登场阶段</label>
+                <select class="ws-select" name="encounter">
+                  <option value="" ${spiritForm.encounter === '' ? 'selected' : ''}>不指定</option>
+                  <option value="s1" ${spiritForm.encounter === 's1' ? 'selected' : ''}>早期相遇</option>
+                  <option value="s2" ${spiritForm.encounter === 's2' ? 'selected' : ''}>中期介入</option>
+                  <option value="s3" ${spiritForm.encounter === 's3' ? 'selected' : ''}>后期终局</option>
+                </select>
+              </div>
+
+              <div class="ws-field">
+                <label>外貌特征（开场建档展示）</label>
+                <textarea class="ws-textarea" name="appearance" placeholder="发色、瞳色、常服与灵装视觉细节…">${esc(spiritForm.appearance)}</textarea>
+              </div>
+
+              <div class="ws-field">
+                <label>性格侧写</label>
+                <textarea class="ws-textarea" name="personality" placeholder="说话语气、日常反差、对待人类的态度…">${esc(spiritForm.personality)}</textarea>
+              </div>
+
+              <div class="ws-field">
+                <label>身世背景与相遇契机</label>
+                <textarea class="ws-textarea" name="background" placeholder="现界原因、过往经历、在天宫市的活动轨迹…">${esc(spiritForm.background)}</textarea>
+              </div>
+
+              <div class="ws-row-2">
+                <div class="ws-field">
+                  <label>核心能力</label>
+                  <textarea class="ws-textarea" name="ability" placeholder="权能与战斗表现…">${esc(spiritForm.ability)}</textarea>
+                </div>
+                <div class="ws-field">
+                  <label>限制与代价</label>
+                  <textarea class="ws-textarea" name="limit" placeholder="常态下的消耗、弱点或限制…">${esc(spiritForm.limit)}</textarea>
+                </div>
+              </div>
             </div>
-            <div class="ws-field">
-              <label>限制与代价</label>
-              <textarea class="ws-textarea" name="limit" placeholder="反转风险、消耗或弱点…">${esc(spiritForm.limit)}</textarea>
+          </details>
+
+          <details id="spiritInverseDetails" class="ws-companion-box" ${inverseOpen ? 'open' : ''}>
+            <summary style="cursor:pointer;font-weight:600;font-size:13.5px;line-height:2">反转形态与魔王（选填）</summary>
+            <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px">
+              <div class="ws-row-2">
+                <div class="ws-field">
+                  <label for="wsStartForm">开局形态</label>
+                  <select id="wsStartForm" class="ws-select" name="startForm">
+                    <option value="normal">常态</option>
+                    <option value="inverse" ${spiritForm.startForm === 'inverse' ? 'selected' : ''}>反转状态</option>
+                  </select>
+                </div>
+                <div class="ws-field">
+                  <label for="wsInverseTier">反转战力定位</label>
+                  <select id="wsInverseTier" class="ws-select" name="inversePowerTier">
+                    ${INVERSE_TIERS.map(t => `<option value="${t}" ${spiritForm.inversePowerTier === t ? 'selected' : ''}>${t ? t + '级' : '不预设'}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <div style="font-size:13px;color:var(--ink-2)">填写魔王不会自动触发反转。开局形态决定初始权能和装束。</div>
+              ${Object.entries(INVERSE_FIELDS).map(([k, title]) => `
+                <div class="ws-field">
+                  <label for="ws-${k}">${title}</label>
+                  ${k === 'demon'
+                    ? `<input class="ws-input" id="ws-${k}" name="${k}" maxlength="48" placeholder="例如，寂灭魔王" value="${esc(spiritForm[k])}">`
+                    : `<textarea class="ws-textarea" id="ws-${k}" name="${k}" maxlength="4000">${esc(spiritForm[k])}</textarea>`}
+                </div>`).join('')}
             </div>
-          </div>
+          </details>
 
           <div class="ws-field">
             <label>列表简介（可选）</label>
@@ -551,7 +662,8 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     const formEl = $('#spiritFormEl', root);
     formEl.addEventListener('input', e => {
       const t = e.target;
-      if (t.name && t.name in spiritForm) {
+      if (t.name && Object.hasOwn(spiritForm, t.name)) {
+        touched.add(t.name);
         spiritForm[t.name] = t.value;
         $('#spiritLivePreview', root).innerHTML = renderSpiritDossier(spiritForm, customCover);
       }
@@ -586,6 +698,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       const user = await ensureAuth();
       if (!user) return;
       let addedCount = 0;
+      let hasSpirit = false;
       let autoFilled = false;
 
       for (const f of files) {
@@ -596,8 +709,14 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           const spiritItems = list.filter(p => p.kind === 'spirit' && p.data);
 
           for (const spItem of spiritItems) {
-            for (const k of ['name', 'codename', 'angel', 'dress', 'powerTier', 'encounter', 'aliases', 'appearance', 'personality', 'background', 'ability', 'limit']) {
-              if (spItem.data[k] && !spiritForm[k]) spiritForm[k] = spItem.data[k];
+            hasSpirit = true;
+            for (const k of SPIRIT_INPUTS) {
+              if (touched.has(k) || spItem.data[k] == null) continue;
+              const suggested = !existingWork && !fromCard && (k === 'powerTier' || k === 'encounter');
+              if (suggested || (!spiritForm[k] && spItem.data[k])) {
+                spiritForm[k] = spItem.data[k];
+                touched.add(k);
+              }
             }
           }
 
@@ -628,8 +747,9 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         }
       }
 
-      if (addedCount > 0) {
-        toast(`已附带 ${addedCount} 条角色世界书${autoFilled ? '，并自动填入空白建档项' : ''}`);
+      if (addedCount > 0 || hasSpirit) {
+        inverseOpen ||= INVERSE_INPUTS.some(k => !!spiritForm[k]);
+        toast(!addedCount ? '已从角色资料填入空白项' : `已附带 ${addedCount} 条角色世界书${autoFilled ? '，并自动填入空白建档项' : ''}`);
         draw();
       }
     });
@@ -676,6 +796,14 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         if (field === 'strategyType') draw();
       };
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', handler);
+    });
+
+    $('#spiritInverseDetails', root)?.addEventListener('toggle', e => {
+      if (e.currentTarget.isConnected) inverseOpen = e.currentTarget.open;
+    });
+
+    $('#spiritExtraDetails', root)?.addEventListener('toggle', e => {
+      spiritDetailsOpen = Boolean(e.currentTarget?.open);
     });
 
     $('#spiritWbModeSel', root)?.addEventListener('change', e => {
@@ -727,15 +855,20 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           draw();
           return;
         }
-        const sp = obj.parts?.[0]?.data || obj.spirit || obj;
-        for (const k of ['name', 'codename', 'angel', 'dress', 'powerTier', 'encounter', 'aliases', 'appearance', 'personality', 'background', 'ability', 'limit']) {
-          if (sp[k] != null) spiritForm[k] = String(sp[k]);
+        const payload = obj.parts?.find(p => p.kind === 'spirit')?.data || obj.spirits?.[0] || obj.spirit || (Array.isArray(obj) ? obj[0] : obj);
+        if (!payload || typeof payload !== 'object') throw new Error('找不到角色资料');
+        const sp = { ...payload, ...normalizeInverse(payload) };
+        if (INVERSE_INPUTS.some(key => sp[key])) inverseOpen = true;
+        for (const k of SPIRIT_INPUTS) {
+          if (sp[k] == null) continue;
+          touched.add(k);
+          spiritForm[k] = String(sp[k]);
         }
         if (obj.summary) spiritForm.summary = String(obj.summary);
         toast('已填入角色设定');
         draw();
-      } catch {
-        toast('JSON 格式无法识别，请确认复制完整', 'error');
+      } catch (err) {
+        toast(err instanceof SyntaxError ? 'JSON 格式无法识别，请确认复制完整' : err.message, 'error');
       }
     });
 
@@ -751,6 +884,18 @@ export async function renderStudio(container, { editWorkId = null, query }) {
 
       const title = spiritForm.codename ? `${spiritForm.name} 〈${spiritForm.codename}〉` : spiritForm.name;
       const parts = [{ kind: 'spirit', op: 'add', data: { ...spiritForm } }];
+      if (/^[0-9a-f]{64}$/i.test(spiritForm.avatar) && String(spiritForm.name || '').trim()) {
+        parts.push({
+          kind: 'avatar',
+          op: 'add',
+          target_key: null,
+          data: {
+            roleName: String(spiritForm.name).trim(),
+            variant: '默认',
+            image: spiritForm.avatar.toLowerCase(),
+          },
+        });
+      }
 
       for (const en of validEntries) {
         const keys = String(en.keysText || '')
@@ -784,7 +929,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         title,
         summary:
           spiritForm.summary ||
-          [spiritForm.angel, spiritForm.dress, validEntries.length ? `附 ${validEntries.length} 条角色世界书` : ''].filter(Boolean).join(' · '),
+          [spiritForm.angel, spiritForm.demon, spiritForm.dress, validEntries.length ? `附 ${validEntries.length} 条角色世界书` : ''].filter(Boolean).join(' · '),
         intro: spiritForm.intro || '',
         cover: customCover || (/^[0-9a-f]{64}$/i.test(spiritForm.avatar) ? spiritForm.avatar : null),
         wbMode: validEntries.length ? wbMode : 'merge',
@@ -903,13 +1048,16 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           }
           const baseName = f.name.replace(/\.[^.]+$/, '');
           const hitSpirit = BUILTIN_SPIRITS.find(s => baseName.includes(s.name));
-          const roleName = hitSpirit ? hitSpirit.name : BUILTIN_SPIRITS[3]?.name || '时崎狂三';
+          const stemGuess = baseName.split(/[-_·・\s(（]/)[0].trim().slice(0, 24);
+          const roleName = hitSpirit ? hitSpirit.name : stemGuess;
           if (artUploadKind === 'avatar') {
             artItems.push({
               kind: 'avatar',
               op: 'add',
               roleName,
-              variant: hitSpirit ? baseName.replace(hitSpirit.name, '').replace(/^[-_·\s]+/, '').slice(0, 16) : baseName.slice(0, 16),
+              variant: hitSpirit
+                ? baseName.replace(hitSpirit.name, '').replace(/^[-_·・\s]+/, '').slice(0, 16)
+                : baseName.slice(roleName.length).replace(/^[-_·・\s]+/, '').slice(0, 16),
               image: up.hash,
               previewUrl: up.url,
             });
@@ -972,6 +1120,10 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         toast('请填写图包标题', 'error');
         return;
       }
+      if (artItems.some(it => !String(it.roleName || '').trim())) {
+        toast('请为每张图片填写对应的角色姓名', 'error');
+        return;
+      }
       const parts = artItems.map(it => {
         if (it.kind === 'avatar') {
           const isReplace = it.op === 'replace' && builtinRoleSet.has(it.roleName);
@@ -1023,9 +1175,9 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     root.innerHTML = `
       <div class="ws-panel">
         <label class="ws-dropzone" id="fileDropzone">
-          <input type="file" id="pkgFileInput" accept=".json,.png,application/json,image/png" multiple hidden>
-          <div style="font-weight:500;margin-bottom:4px">拖入或选择 .json / .png 文件（支持单条世界书 JSON、多文件累加导入）</div>
-          <div style="font-size:12.5px;color:var(--ink-3)">支持：单条目/多条目世界书 JSON（如 流萤.json）、酒馆助手脚本 JSON、正则 JSON、开局存档 JSON、或整张角色卡 JSON/PNG</div>
+          <input type="file" id="pkgFileInput" accept=".json,.png,.jpg,.jpeg,.webp,application/json,image/*" multiple hidden>
+          <div style="font-weight:500;margin-bottom:4px">拖入或选择 .json / 图片文件（支持多角色世界书 JSON + 各角色头像同包绑定）</div>
+          <div style="font-size:12.5px;color:var(--ink-3)">支持：多角色/单条世界书 JSON（每名角色旁可点「＋配专属头像」，或直接把角色同名头像图片一起拖入自动配对）、脚本/正则 JSON、开局存档 JSON</div>
         </label>
 
         ${
@@ -1074,16 +1226,50 @@ export async function renderStudio(container, { editWorkId = null, query }) {
               <button type="button" class="btn" id="btnClearParsed" style="height:26px;padding:0 10px;font-size:12px">清空重选</button>
             </div>
             ${parsedParts
-              .map(
-                (p, i) => `
-              <label class="ws-part-row" style="cursor:pointer">
-                <div class="ws-part-line">
+              .map((p, i) => {
+                if (p.kind === 'avatar') {
+                  const preview = p.previewUrl || (p.data?.image ? `/api/images/${p.data.image}.webp` : '');
+                  return `
+              <div class="ws-part-row">
+                <div class="ws-part-line" style="flex-wrap:wrap;gap:8px">
                   <input type="checkbox" data-parse-idx="${i}" ${p.checked !== false ? 'checked' : ''}>
-                  <span class="ws-part-tag">${esc(OP_LABEL[p.op] || p.op)} · ${esc(KIND_LABEL[p.kind] || p.kind)}</span>
-                  <span class="ws-part-name">${esc(p.name)}</span>
+                  <span class="ws-part-tag">新增 · 角色头像</span>
+                  ${preview ? `<img src="${esc(preview)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover">` : ''}
+                  <input class="ws-input" style="height:28px;width:150px;font-size:12.5px" data-standalone-av-role="${i}" maxlength="24" placeholder="对应角色名 *" value="${esc(p.data?.roleName || '')}">
+                  <input class="ws-input" style="height:28px;width:120px;font-size:12.5px" data-standalone-av-var="${i}" maxlength="16" placeholder="变体（如默认）" value="${esc(p.data?.variant || '')}">
                 </div>
-              </label>`,
-              )
+              </div>`;
+                }
+                const pair = p.pairedAvatar || null;
+                const pairHtml =
+                  p.kind === 'entry'
+                    ? pair
+                      ? `<div style="display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap">
+                           <img src="${esc(pair.previewUrl)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover;border:1px solid var(--line)">
+                           <input class="ws-input" style="height:27px;width:132px;font-size:12px" data-pair-role="${i}" maxlength="24" placeholder="绑定角色名 *" value="${esc(pair.roleName || '')}" title="导入后该角色在对话与小手机将自动显示此头像">
+                           <label class="btn" style="height:26px;padding:0 8px;font-size:12px;cursor:pointer;margin:0">
+                             <input type="file" accept="image/*" data-pair-file="${i}" hidden>
+                             <span>换图</span>
+                           </label>
+                           <button type="button" class="btn danger" data-pair-clear="${i}" style="height:26px;padding:0 8px;font-size:12px">×</button>
+                         </div>`
+                      : `<label class="btn" style="height:26px;padding:0 9px;font-size:12px;cursor:pointer;margin:0 0 0 auto">
+                           <input type="file" accept="image/*" data-pair-file="${i}" hidden>
+                           <span>＋配专属头像</span>
+                         </label>`
+                    : '';
+                return `
+              <div class="ws-part-row">
+                <div class="ws-part-line" style="flex-wrap:wrap;gap:8px">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;min-width:0;flex:1">
+                    <input type="checkbox" data-parse-idx="${i}" ${p.checked !== false ? 'checked' : ''}>
+                    <span class="ws-part-tag">${esc(OP_LABEL[p.op] || p.op)} · ${esc(KIND_LABEL[p.kind] || p.kind)}</span>
+                    <span class="ws-part-name">${esc(p.name)}</span>
+                  </label>
+                  ${pairHtml}
+                </div>
+              </div>`;
+              })
               .join('')}
           </div>
 
@@ -1104,18 +1290,76 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       bindCoverUploaderEvents(root);
     }
 
+    const attachAvatarToEntryOrList = async (file, targetIdx = -1) => {
+      const up = await uploadImageFile(file, 'avatar');
+      if (!customCover && (up.naturalWidth >= 360 || up.naturalHeight >= 360)) {
+        try {
+          const hiCover = await uploadImageFile(file, 'cover');
+          customCover = hiCover.url;
+        } catch {}
+      }
+      const stem = file.name.replace(/\.[^.]+$/, '').split(/[-_·・\s(（]/)[0].trim().slice(0, 24);
+      let idx = targetIdx;
+      if (idx < 0 && stem) {
+        idx = parsedParts.findIndex(p => {
+          if (p.kind !== 'entry') return false;
+          const r = inferRoleNameFromEntry(p.data?.name || p.name, p.data?.content);
+          return (r && (r === stem || stem.includes(r) || r.includes(stem))) || String(p.name || '').includes(stem);
+        });
+      }
+      if (idx >= 0 && parsedParts[idx]?.kind === 'entry') {
+        const p = parsedParts[idx];
+        const roleName =
+          p.pairedAvatar?.roleName ||
+          inferRoleNameFromEntry(p.data?.name || p.name, p.data?.content) ||
+          stem;
+        p.pairedAvatar = {
+          roleName,
+          variant: '工坊',
+          image: up.hash,
+          previewUrl: up.url,
+        };
+        return 1;
+      }
+      parsedParts.push({
+        checked: true,
+        kind: 'avatar',
+        op: 'add',
+        name: `头像 · ${stem || '角色'}`,
+        target_key: null,
+        target_alt: null,
+        previewUrl: up.url,
+        data: {
+          roleName: stem,
+          variant: '工坊',
+          image: up.hash,
+        },
+      });
+      return 1;
+    };
+
     const uploadAndParseFiles = async fileList => {
       const files = Array.from(fileList || []);
       if (!files.length) return;
       const user = await ensureAuth();
       if (!user) return;
       let totalAdded = 0;
+      const deferredImages = [];
 
       for (const file of files) {
+        const isPureRaster = file.type.startsWith('image/') && !/\.png$/i.test(file.name);
+        if (isPureRaster) {
+          deferredImages.push(file);
+          continue;
+        }
         try {
           const res = await parseUploadedJsonFile(file);
           const incoming = (res.items || res.parts || []).map(p => ({ ...p, checked: p.selected !== false }));
           if (!incoming.length) {
+            if (/\.png$/i.test(file.name)) {
+              deferredImages.push(file);
+              continue;
+            }
             toast(
               res.unchangedSkipped > 0
                 ? `「${file.name}」与当前原版内容完全一致，没有新增或修改项`
@@ -1126,19 +1370,31 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           }
           for (const item of incoming) {
             const dupIdx = parsedParts.findIndex(x => x.kind === item.kind && x.name === item.name);
-            if (dupIdx >= 0) parsedParts[dupIdx] = item;
+            if (dupIdx >= 0) parsedParts[dupIdx] = { ...item, pairedAvatar: parsedParts[dupIdx].pairedAvatar || null };
             else parsedParts.push(item);
             totalAdded++;
           }
           if (!fileTitle) fileTitle = res.suggestedTitle || file.name.replace(/\.[^.]+$/, '');
           if (!fileSummary && res.suggestedSummary) fileSummary = res.suggestedSummary;
         } catch (err) {
-          toast(`${file.name}: ${err.message}`, 'error');
+          if (/\.png$/i.test(file.name) || file.type.startsWith('image/')) {
+            deferredImages.push(file);
+          } else {
+            toast(`${file.name}: ${err.message}`, 'error');
+          }
+        }
+      }
+
+      for (const imgFile of deferredImages) {
+        try {
+          totalAdded += await attachAvatarToEntryOrList(imgFile, -1);
+        } catch (err) {
+          toast(`${imgFile.name}: ${err.message}`, 'error');
         }
       }
 
       if (totalAdded > 0) {
-        toast(`已识别 ${totalAdded} 个部件`);
+        toast(`已识别 / 配对 ${totalAdded} 个部件`);
         draw();
       }
     };
@@ -1177,6 +1433,56 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       };
     });
 
+    $$('[data-pair-file]', root).forEach(inp => {
+      inp.onchange = async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const user = await ensureAuth();
+        if (!user) return;
+        try {
+          await attachAvatarToEntryOrList(file, Number(inp.dataset.pairFile));
+          toast('已为该条目绑定角色头像');
+          draw();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+    });
+
+    $$('[data-pair-role]', root).forEach(inp => {
+      inp.oninput = () => {
+        const p = parsedParts[Number(inp.dataset.pairRole)];
+        if (p?.pairedAvatar) p.pairedAvatar.roleName = inp.value;
+      };
+    });
+
+    $$('[data-pair-clear]', root).forEach(btn => {
+      btn.onclick = () => {
+        const p = parsedParts[Number(btn.dataset.pairClear)];
+        if (p) {
+          p.pairedAvatar = null;
+          draw();
+        }
+      };
+    });
+
+    $$('[data-standalone-av-role]', root).forEach(inp => {
+      inp.oninput = () => {
+        const p = parsedParts[Number(inp.dataset.standaloneAvRole)];
+        if (p?.data) {
+          p.data.roleName = inp.value;
+          p.name = `头像 · ${inp.value || '角色'}`;
+        }
+      };
+    });
+
+    $$('[data-standalone-av-var]', root).forEach(inp => {
+      inp.oninput = () => {
+        const p = parsedParts[Number(inp.dataset.standaloneAvVar)];
+        if (p?.data) p.data.variant = inp.value;
+      };
+    });
+
     $('#btnPublishFile', root)?.addEventListener('click', async () => {
       const user = await ensureAuth();
       if (!user) return;
@@ -1189,23 +1495,67 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         toast('请填写作品标题', 'error');
         return;
       }
+      const outParts = [];
+      let fallbackAvatarHash = null;
+      for (const p of chosen) {
+        if (p.kind === 'avatar') {
+          const rName = String(p.data?.roleName || '').trim();
+          if (!rName) {
+            toast('请为所有角色头像填写对应的角色名', 'error');
+            return;
+          }
+          if (!fallbackAvatarHash && p.data?.image) fallbackAvatarHash = p.data.image;
+          outParts.push({
+            kind: 'avatar',
+            op: p.op || 'add',
+            target_key: p.target_key ?? p.targetKey ?? null,
+            target_alt: p.target_alt ?? p.targetAlt ?? null,
+            data: {
+              ...p.data,
+              roleName: rName,
+              variant: String(p.data?.variant || '工坊').trim(),
+            },
+          });
+          continue;
+        }
+        outParts.push({
+          kind: p.kind,
+          op: p.op,
+          target_key: p.target_key ?? p.targetKey ?? null,
+          target_alt: p.target_alt ?? p.targetAlt ?? null,
+          data: p.data,
+        });
+        if (p.kind === 'entry' && p.pairedAvatar?.image) {
+          const rName = String(p.pairedAvatar.roleName || '').trim();
+          if (!rName) {
+            toast(`请为条目「${p.name}」绑定的头像填写对应角色名`, 'error');
+            return;
+          }
+          if (!fallbackAvatarHash) fallbackAvatarHash = p.pairedAvatar.image;
+          outParts.push({
+            kind: 'avatar',
+            op: 'add',
+            target_key: null,
+            target_alt: null,
+            data: {
+              roleName: rName,
+              variant: p.pairedAvatar.variant || '工坊',
+              image: p.pairedAvatar.image,
+            },
+          });
+        }
+      }
       await submitWork(
         {
           title: fileTitle.trim(),
           summary: fileSummary.trim(),
           intro: fileIntro.trim(),
-          cover: customCover || null,
+          cover: customCover || fallbackAvatarHash || null,
           wbMode,
           bookName: wbMode === 'separate' ? bookName.trim() : null,
           changelog,
           revision: existingWork?.revision,
-          parts: chosen.map(p => ({
-            kind: p.kind,
-            op: p.op,
-            target_key: p.target_key ?? p.targetKey ?? null,
-            target_alt: p.target_alt ?? p.targetAlt ?? null,
-            data: p.data,
-          })),
+          parts: outParts,
         },
         existingWork,
       );

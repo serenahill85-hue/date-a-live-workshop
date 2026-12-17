@@ -4,6 +4,8 @@
 // 3) 高风险写入（含可执行脚本 / 核心规则 / 卸载）弹出宿主原生 900ms 武装确认框，防网页伪造点击
 // 4) iframe 严格沙箱隔离（禁止 top-navigation），15 秒连不上自动切换本地应急卸载面板
 
+import { getOtaStatus } from './ota.js';
+
 const WATCHDOG_MS = 15_000;
 
 export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) {
@@ -183,7 +185,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       clearTimeout(watchdogTimer);
       watchdogTimer = setTimeout(() => {
         if (isOpen && !isLive) {
-          onOfflineUninstall?.('__OPEN_PANEL__');
+          runOffline('__OPEN_PANEL__');
         }
       }, WATCHDOG_MS);
     }
@@ -217,22 +219,50 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     setHostDisplay('none');
   }
 
-  function renderOfflineManager(ledger) {
+  let offlineBusy = false;
+  async function runOffline(action, bookName) {
+    if (offlineBusy) return;
+    offlineBusy = true;
+    clearTimeout(watchdogTimer);
+    const buttons = offlineBox.querySelectorAll('button');
+    buttons.forEach(btn => { btn.disabled = true; });
+    try {
+      await onOfflineUninstall?.(action, bookName);
+    } catch (err) {
+      iframe.style.display = 'none';
+      offlineBox.classList.add('is-visible');
+      let message = offlineBox.querySelector('[data-off-error]');
+      if (!message) {
+        message = doc.createElement('p');
+        message.setAttribute('data-off-error', '');
+        message.setAttribute('role', 'alert');
+        offlineBox.prepend(message);
+      }
+      message.textContent = '操作失败，未确认完成。' + (err?.message || '请稍后重试。');
+    } finally {
+      buttons.forEach(btn => { btn.disabled = false; });
+      offlineBusy = false;
+    }
+  }
+
+  async function renderOfflineManager(ledger) {
     iframe.style.display = 'none';
     offlineBox.classList.add('is-visible');
     const list = Object.values(ledger.installed || {});
-    const otaInfo = ledger?.ota?.canRollback ? ledger.ota : null;
+    const status = await getOtaStatus(host, ledger);
+    const otaInfo = status?.canRollback ? status : null;
     offlineBox.innerHTML = `
+      <div data-off-error role="alert">${escHtml(status?.backupWarning)}</div>
       <h3 style="margin:0 0 8px;font-size:17px">本地已安装作品与热更应急管理</h3>
       <p style="margin:0 0 16px;color:#6e685c;font-size:13px">即使工坊网站维护或断网，你也可以在此随时回退官方热更，或卸载本地已安装的扩展。</p>
       ${
         otaInfo
           ? `<div style="padding:12px;border:1px solid rgba(157,128,65,0.42);background:#faf6eb;border-radius:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px">
               <div>
-                <div style="font-weight:600">官方主卡热更：${escHtml(otaInfo.appliedLabel || otaInfo.appliedVersion)}</div>
+                <div style="font-weight:600">官方主卡热更：${escHtml(otaInfo.pendingRecovery ? '上次写入未完成' : otaInfo.appliedLabel || otaInfo.appliedVersion)}</div>
                 <div style="font-size:12px;color:#6e685c">热更前版本：v${escHtml(otaInfo.prevVersion || '')}</div>
               </div>
-              <button type="button" class="bar-btn" data-off-ota-rb style="color:#b42318">回退至热更前</button>
+              <button type="button" class="bar-btn" data-off-ota-rb style="color:#b42318">${otaInfo.pendingRecovery ? '恢复未完成的写入' : '回退至热更前'}</button>
             </div>`
           : ''
       }
@@ -265,13 +295,10 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       offlineBox.classList.remove('is-visible');
       iframe.style.display = 'block';
     });
-    offlineBox.querySelector('[data-off-ota-rb]')?.addEventListener('click', async () => {
-      await onOfflineUninstall?.('__ROLLBACK_OTA__');
-    });
+    offlineBox.querySelector('[data-off-ota-rb]')?.addEventListener('click', () =>
+      runOffline('__ROLLBACK_OTA__', ledger.bookName));
     offlineBox.querySelectorAll('[data-off-uninst]').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        await onOfflineUninstall?.(btn.dataset.offUninst);
-      });
+      btn.addEventListener('click', () => runOffline(btn.dataset.offUninst, ledger.bookName));
     });
   }
 
@@ -312,7 +339,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
 
   wrap.querySelector('[data-close]').addEventListener('click', close);
   wrap.querySelector('[data-local-mgr]').addEventListener('click', () => {
-    onOfflineUninstall?.('__OPEN_PANEL__');
+    runOffline('__OPEN_PANEL__');
   });
 
   const onKeydown = e => {

@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const ROOT = resolve(import.meta.dirname, '..');
@@ -147,7 +148,7 @@ const cgItems = (cgCatalog.assets || []).map(item => ({
   rating: item.rating,
   publicSocial: Boolean(item.publicSocial),
   cue: item.cue || item.title,
-  url: item.url || null,
+  url: item.url || cgCatalog.resolveUrl(item),
   width: item.width || (item.kind === 'sp' ? 768 : 1152),
   height: item.height || (item.kind === 'sp' ? 1152 : 768),
   unlockLabel: item.unlockLabel || null,
@@ -155,6 +156,14 @@ const cgItems = (cgCatalog.assets || []).map(item => ({
   safeFallback: item.safeFallback || null,
   gate: item.gate || null,
 }));
+
+const cgIds = new Set();
+for (const item of cgItems) {
+  if (!item.id || cgIds.has(item.id) || !item.url?.startsWith(cgCatalog.publicBase)) {
+    throw new Error('Missing or duplicate published CG: ' + item.id);
+  }
+  cgIds.add(item.id);
+}
 
 // 4. 同步世界书保护与替换白名单
 const wbDefaults = require(join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'worldbook-projection-defaults.js'));
@@ -170,6 +179,13 @@ const coreRuleEntries = [
   '[演出] 正文对话演出',
   '[演出] 正文插画演出',
 ];
+
+const {buildOpening} = await import(pathToFileURL(join(CARD_DEV, 'tools', 'build-opening.mjs')));
+const openingBase = await buildOpening({workshopBase:true});
+const openingFiles = ['base.css','base.body.html','runtime.modules.js','runtime.boot.ref.js'];
+for (const name of openingFiles) {
+  if (!openingBase[name]?.trim()) throw new Error('主卡开场构建没有提供 ' + name);
+}
 
 // 5. 按需同步静态 WebP 预览图至 site/web/art/
 const artOutRoot = join(ROOT, 'site', 'web', 'art');
@@ -247,6 +263,14 @@ export const BUILTIN_MAP_COVERS = [
 `;
 
 writeFileSync(join(ROOT, 'site', 'shared', 'card-catalog.js'), catalogModuleCode, 'utf8');
+
+// 6. 从主卡构建器直接取拆分好的模块，不解析压缩后的 JS/CSS。
+const openingRawDir = join(ROOT, 'opening', 'base');
+mkdirSync(openingRawDir, { recursive: true });
+for (const file of openingFiles) {
+  const content = file === 'base.body.html' ? openingBase[file].replace(/[ \t]+$/gm, '') : openingBase[file];
+  writeFileSync(join(openingRawDir, file), content + '\n', 'utf8');
+}
 
 const prevMeta = existsSync(join(ROOT, 'tools', 'base-meta.json'))
   ? JSON.parse(readFileSync(join(ROOT, 'tools', 'base-meta.json'), 'utf8'))

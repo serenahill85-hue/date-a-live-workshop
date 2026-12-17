@@ -9,52 +9,6 @@
   display: none !important;
 }
 
-.dal-title-subactions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
-  width: min(100%, 30em);
-  margin: 15px auto 0;
-  transform: translateY(6px);
-}
-
-#page-p1 .dal-title-subactions .dal-sub-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-width: 118px;
-  min-height: 38px;
-  padding: 6px 15px;
-  border: 1px solid rgba(224, 192, 121, 0.44);
-  background: rgba(23, 23, 27, 0.78);
-  backdrop-filter: blur(8px);
-  color: rgba(244, 241, 233, 0.94);
-  font: inherit;
-  font-size: 13px;
-  letter-spacing: 0.14em;
-  text-indent: 0.14em;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
-}
-
-#page-p1 .dal-title-subactions .dal-sub-btn:is(:hover, :focus-visible) {
-  border-color: var(--dal-gold, #e0c079);
-  background: rgba(36, 35, 39, 0.92);
-  color: #fffaf0;
-  transform: translateY(-1px);
-}
-
-#page-p1 .dal-title-subactions .dal-sub-btn svg {
-  width: 14px;
-  height: 14px;
-  stroke: var(--dal-gold, #e0c079);
-  flex-shrink: 0;
-}
-
 .dal-sub-badge {
   display: inline-grid;
   place-items: center;
@@ -255,16 +209,6 @@
 }
 
 @media (max-width: 600px) {
-  .dal-title-subactions {
-    gap: 8px;
-  }
-
-  #page-p1 .dal-title-subactions .dal-sub-btn {
-    min-width: 112px;
-    padding: 6px 12px;
-    font-size: 12.5px;
-  }
-
   .dal-ws-dossier-top,
   .dal-ws-kv-list {
     grid-template-columns: minmax(0, 1fr);

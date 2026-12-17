@@ -5,8 +5,9 @@ import { authState, initAuth, onAuthChange, openLoginDialog } from './lib/auth.j
 import { callHost, embedded } from './lib/bridge.js';
 import { buildHref, currentRoute, navigate, onRouteChange } from './lib/router.js';
 import { renderAdmin } from './views/admin.js';
+import { renderGuide } from './views/guide.js?v=191';
 import { renderHome } from './views/home.js';
-import { renderImports } from './views/imports.js?v=181a';
+import { renderImports } from './views/imports.js?v=191';
 import { renderOriginal } from './views/original.js';
 import { renderStudio } from './views/studio.js';
 import { renderWork } from './views/work.js';
@@ -67,11 +68,17 @@ const appCtx = {
     const cardVer = res?.cardVer || '';
     if (cardVer) {
       try {
-        const r = await fetch(`/api/originals/ota-check?cardVer=${encodeURIComponent(cardVer)}&_t=${Date.now()}`, {
-          cache: 'no-store',
-        });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.message || `检查更新失败 (${r.status})`);
+        let data = null;
+        if (res && Object.hasOwn(res, 'baseCardVer')) {
+          data = await callHost('checkOta', {}, 10_000).catch(() => null);
+        }
+        if (!data) {
+          const r = await fetch(`/api/originals/ota-check?cardVer=${encodeURIComponent(cardVer)}&_t=${Date.now()}`, {
+            cache: 'no-store',
+          });
+          data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(data.message || `检查更新失败 (${r.status})`);
+        }
         appCtx.otaStatus = data;
       } catch (err) {
         appCtx.otaStatus = null;
@@ -137,6 +144,7 @@ function renderChrome() {
           }
         </a>
         <a data-nav href="${esc(buildHref('/original'))}" class="${pathname === '/original' ? 'is-active' : ''}">原版</a>
+        <a data-nav href="${esc(buildHref('/guide'))}" class="${pathname === '/guide' ? 'is-active' : ''}">指南</a>
         ${user?.role === 'admin' ? `<a data-nav href="${esc(buildHref('/admin'))}" class="${pathname === '/admin' ? 'is-active' : ''}">后台</a>` : ''}
       </nav>
 
@@ -257,6 +265,11 @@ async function dispatchRoute() {
 
   if (pathname === '/original') {
     await renderOriginal(view);
+    return;
+  }
+
+  if (pathname === '/guide') {
+    renderGuide(view);
     return;
   }
 

@@ -1,13 +1,13 @@
 // 零侵入图片与插画双写兼容桥（ADR 0003）：
 // 1) 酒馆服务器文件层：/user/images/dal-workshop/<hash>.webp（换设备/清浏览器缓存不丢图）
-// 2) 小手机 IndexedDB 层：严格对齐原卡 DALPhoneMedia 无 keyPath 外部键格式（put(blob, 'avatar:<hash>')）+ 'dal-phone-avatar-lib-v1'
+// 2) 小手机 IndexedDB 层：严格对齐原卡 DALPhoneMedia 无 keyPath 外部键格式（put(blob, 'avatar:<hash>')），工坊头像另供选择，不占玩家手裁收藏
 // 3) 运行时钩子层：未安装默认头像替换或工坊 CG 时绝对零触碰原卡全局变量；安装后安全包装 __DAL_ART_URL__ 与 __DAL_CG_CATALOG_OVERRIDE__
 
+import { avatarKey } from '../../shared/parts.js';
 import { BUILTIN_AVATARS } from '../../shared/card-catalog.js';
 
 const IDB_NAME = 'dal-phone-media-v1';
 const IDB_STORE = 'images';
-const AVATAR_LIB_LS = 'dal-phone-avatar-lib-v1';
 const PANEL_CDN_PREFIX = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/';
 
 function base64ToBlob(b64, mime = 'image/webp') {
@@ -98,34 +98,11 @@ export async function hasPhoneIdbAvatar(win, hash) {
   });
 }
 
-function registerAvatarInPhoneLib(win, hash, label, roleName = '') {
-  try {
-    const raw = win.localStorage?.getItem(AVATAR_LIB_LS);
-    const list = raw ? JSON.parse(raw) : [];
-    const value = `avatar:${String(hash).toLowerCase()}`;
-    const owner = String(roleName || '').trim() || '角色';
-    const ownerKey = `role:${owner}`;
-    if (Array.isArray(list) && !list.some(x => (x?.value === value && x?.ownerKey === ownerKey) || x?.id === value)) {
-      list.unshift({
-        id: `av_ws_${String(hash).slice(0, 12)}`,
-        value,
-        label: String(label || '工坊头像').slice(0, 16),
-        kind: 'role',
-        owner,
-        ownerKey,
-        createdAt: Date.now(),
-      });
-      win.localStorage?.setItem(AVATAR_LIB_LS, JSON.stringify(list.slice(0, 48)));
-    }
-  } catch {}
-}
-
-/** 双写单张图片：上传到酒馆本地磁盘 + 写入小手机 IndexedDB 缓存 */
-export async function persistDualImage(host, hash, base64Data, label = '', roleName = '') {
+/** 图片写入酒馆本地磁盘和小手机缓存，角色归属由工坊台账保存。 */
+export async function persistDualImage(host, hash, base64Data) {
   const diskPath = await host.uploadUserImage(hash, base64Data);
   const blob = base64ToBlob(base64Data, 'image/webp');
   await putPhoneIdbAvatar(host.win, hash, blob);
-  registerAvatarInPhoneLib(host.win, hash, label, roleName);
   return diskPath;
 }
 
@@ -157,15 +134,10 @@ function normalizePanelRelPath(urlOrRel) {
  * 关键防踩坑：
  * 1) 未安装任何默认头像替换时，绝不包装或覆盖 window.__DAL_ART_URL__；
  * 2) 未安装任何工坊 CG 时，绝不设置 window.__DAL_CG_CATALOG_OVERRIDE__（否则脚本 #2 先后加载时可能把原卡 30 张内置插画清空）；
- * 3) 若已安装工坊头像/CG，但 4.26 MB 的脚本 #2 仍在加载中或稍后覆盖了 __DAL_ART_URL__，通过受限延迟对齐自动接回底层函数，绝不产生自递归。
+ * 3) 面板先启动时直接读取基础目录，后启动时由面板通知重新合并。
  */
 export function applyRuntimeMediaHooks(host, ledger) {
   const win = host.win;
-  if (win.__DAL_WS_MEDIA_SYNC_TIMER__) {
-    clearTimeout(win.__DAL_WS_MEDIA_SYNC_TIMER__);
-    win.__DAL_WS_MEDIA_SYNC_TIMER__ = null;
-  }
-
   const replacedDefaults = ledger?.avatars?.replacedDefaults || {};
   const workshopCgs = Array.isArray(ledger?.cgs) ? ledger.cgs : [];
   const otaCgs = Array.isArray(ledger?.ota?.cgs) ? ledger.ota.cgs.filter(c => c?.id && (c?.url || c?.previewUrl)) : [];
@@ -176,36 +148,32 @@ export function applyRuntimeMediaHooks(host, ledger) {
   // 1. 默认角色头像替换钩子（支持按角色名默认槽位或按具体 preset key 精确替换）
   const relFileOverride = new Map();
   for (const [targetKey, diskPath] of Object.entries(replacedDefaults)) {
-    const matched = BUILTIN_AVATARS.find(a => a.key === targetKey) || BUILTIN_AVATARS.find(a => a.roleName === targetKey);
-    if (matched && diskPath) {
+    const matched = BUILTIN_AVATARS.find(a => a.key === targetKey || avatarKey(a.roleName, a.variant) === targetKey)
+      || BUILTIN_AVATARS.find(a => a.roleName === targetKey);
+    if (matched && diskPath && (matched.roleName !== targetKey || !relFileOverride.has(matched.relFile))) {
       relFileOverride.set(matched.relFile, diskPath);
     }
   }
 
   if (relFileOverride.size === 0) {
     // 若此前包装过，卸载清空后干净还原原卡函数
-    if (win.__DAL_ART_URL__?._dalWsWrapper && typeof win.__DAL_ORIGINAL_ART_URL__ === 'function') {
-      win.__DAL_ART_URL__ = win.__DAL_ORIGINAL_ART_URL__;
+    if (win.__DAL_ART_URL__?._dalWsWrapper) {
+      if (typeof win.__DAL_ORIGINAL_ART_URL__ === 'function') win.__DAL_ART_URL__ = win.__DAL_ORIGINAL_ART_URL__;
+      else delete win.__DAL_ART_URL__;
+      delete win.__DAL_ORIGINAL_ART_URL__;
     }
   } else {
-    const installArtWrapper = () => {
-      const cur = win.__DAL_ART_URL__;
-      if (typeof cur === 'function' && !cur._dalWsWrapper) {
-        win.__DAL_ORIGINAL_ART_URL__ = cur;
-      }
-      const wrapper = function dalWorkshopArtUrl(inputUrl) {
-        const rel = normalizePanelRelPath(inputUrl);
-        if (relFileOverride.has(rel)) return relFileOverride.get(rel);
-        const orig = win.__DAL_ORIGINAL_ART_URL__;
-        if (typeof orig === 'function' && !orig._dalWsWrapper) {
-          return orig(inputUrl);
-        }
-        return typeof inputUrl === 'string' ? inputUrl : '';
-      };
-      wrapper._dalWsWrapper = true;
-      win.__DAL_ART_URL__ = wrapper;
+    const cur = win.__DAL_ART_URL__;
+    if (typeof cur === 'function' && !cur._dalWsWrapper) win.__DAL_ORIGINAL_ART_URL__ = cur;
+    const wrapper = function dalWorkshopArtUrl(inputUrl) {
+      const rel = normalizePanelRelPath(inputUrl);
+      if (relFileOverride.has(rel)) return relFileOverride.get(rel);
+      const orig = win.__DAL_ORIGINAL_ART_URL__;
+      if (typeof orig === 'function' && !orig._dalWsWrapper) return orig(inputUrl);
+      return typeof inputUrl === 'string' ? inputUrl : '';
     };
-    installArtWrapper();
+    wrapper._dalWsWrapper = true;
+    win.__DAL_ART_URL__ = wrapper;
   }
 
   // 2. 正文插画与朋友圈相册目录钩子（支持官方 OTA 新增云端 CG 热注入 + 第三方工坊 CG 叠加）
@@ -214,14 +182,11 @@ export function applyRuntimeMediaHooks(host, ledger) {
       if (win.__DAL_CG_CATALOG_OVERRIDE__?._dalWsOverride) {
         delete win.__DAL_CG_CATALOG_OVERRIDE__;
       }
-      return true;
+      return;
     }
 
     const nativeAssets = Array.isArray(win.DALCgCatalog?.assets) ? win.DALCgCatalog.assets.filter(a => !a?._workshop) : null;
-    if (!nativeAssets) {
-      // 脚本 #2（dal-panel-terminal-v2）尚未加载完毕，稍后再合并，绝不用不带 file 字段的占位数组覆盖原卡目录
-      return false;
-    }
+    if (!nativeAssets) return; // 等待面板发布基础目录，不能先用扩展数组覆盖原卡。
 
     const mergedMap = new Map(nativeAssets.map(a => [a.id, { ...a }]));
     for (const ocg of otaCgs) {
@@ -234,6 +199,7 @@ export function applyRuntimeMediaHooks(host, ledger) {
       });
     }
     for (const cg of workshopCgs) {
+      const url = cg.diskPath || `/user/images/dal-workshop/${cg.image}.webp`;
       mergedMap.set(cg.id, {
         id: cg.id,
         roleKey: cg.roleKey,
@@ -245,7 +211,8 @@ export function applyRuntimeMediaHooks(host, ledger) {
         rating: cg.rating,
         publicSocial: Boolean(cg.publicSocial),
         cue: cg.cue || cg.title,
-        previewUrl: cg.diskPath || `/user/images/dal-workshop/${cg.image}.webp`,
+        url,
+        previewUrl: url,
         width: cg.width || 1280,
         height: cg.height || 720,
         _workshop: true,
@@ -255,30 +222,12 @@ export function applyRuntimeMediaHooks(host, ledger) {
     const overrideArr = Array.from(mergedMap.values());
     Object.defineProperty(overrideArr, '_dalWsOverride', { value: true, enumerable: false });
     win.__DAL_CG_CATALOG_OVERRIDE__ = overrideArr;
-    return true;
   };
 
-  const cgReady = syncCgCatalog();
-
-  // 若存在激活的默认头像替换或工坊 CG，且脚本 #2 仍在加载（或稍后启动覆盖了 __DAL_ART_URL__），做有界对齐（最多 16 次 × 300ms）
-  if (relFileOverride.size > 0 || !cgReady) {
-    let attempts = 0;
-    const check = () => {
-      attempts++;
-      if (relFileOverride.size > 0) {
-        const cur = win.__DAL_ART_URL__;
-        if (typeof cur === 'function' && !cur._dalWsWrapper) {
-          win.__DAL_ORIGINAL_ART_URL__ = cur;
-          applyRuntimeMediaHooks(host, ledger);
-          return;
-        }
-      }
-      const doneCg = syncCgCatalog();
-      const doneArt = relFileOverride.size === 0 || typeof win.__DAL_ORIGINAL_ART_URL__ === 'function';
-      if ((!doneCg || !doneArt) && attempts < 16) {
-        win.__DAL_WS_MEDIA_SYNC_TIMER__ = setTimeout(check, 300);
-      }
-    };
-    win.__DAL_WS_MEDIA_SYNC_TIMER__ = setTimeout(check, 300);
+  if (relFileOverride.size || workshopCgs.length || otaCgs.length) {
+    win.__DAL_WS_MEDIA_READY__ = () => applyRuntimeMediaHooks(host, ledger);
+  } else {
+    delete win.__DAL_WS_MEDIA_READY__;
   }
+  syncCgCatalog();
 }
