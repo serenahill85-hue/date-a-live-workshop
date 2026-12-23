@@ -178,6 +178,7 @@ const coreRuleEntries = [
   '[演出] 正文能力演出',
   '[演出] 正文对话演出',
   '[演出] 正文插画演出',
+  '[演出] Gal剧场演出',
 ];
 
 const {buildOpening} = await import(pathToFileURL(join(CARD_DEV, 'tools', 'build-opening.mjs')));
@@ -202,6 +203,15 @@ for (const tp of Object.values(treePortraits)) {
   if (tp?.previewFile) {
     syncAsset(tp.previewFile, join(CARD_DEV, 'src', 'frontend', 'opening', 'art', tp.previewFile));
   }
+}
+// 热更新不覆盖玩家的角色卡扩展，旧卡缺少的通用背景和临时人物由工坊按需提供。
+const fallbackDir = join(CARD_DEV, 'src', 'frontend', 'panel', 'art', 'gal-fallback');
+const {files} = JSON.parse(readFileSync(join(fallbackDir, 'manifest.json'), 'utf8'));
+for (const id of Object.keys(files)) {
+  if (!/^[a-z-]+$/.test(id)) throw new Error('无效的剧场图片编号');
+  const file = join(fallbackDir, id + '.webp');
+  if (!existsSync(file)) throw new Error('缺少剧场图片 ' + id);
+  syncAsset('gal-fallback/' + id + '.webp', file);
 }
 // Player presets can point directly at a portrait that has no chat-avatar alias.
 const previews = new Set(builtInAvatars.map(avatar => avatar.relFile));

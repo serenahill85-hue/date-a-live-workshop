@@ -28,7 +28,7 @@
       <img class="dal-title-logo" src="https://birdimage.kdns.fr/PicGo/DateaLive/LOGO.png" alt="约会大作战 Date A Live" loading="eager" decoding="async">
       <div class="dal-title-rule" aria-hidden="true"></div>
       <div class="dal-title-actions" id="openingTitleActions">
-        <button class="dal-btn" id="btnResume" type="button" hidden>继续</button>
+        <button class="dal-btn" id="btnResume" type="button" hidden>继续建档</button>
         <button class="dal-btn" id="btnStart" type="button">自定义开局</button>
         <button class="dal-btn" id="btnClassic" type="button" title="五河士道 · 4月10日初遇十香">经典开局</button>
       </div>
@@ -662,6 +662,21 @@
       </div>
     </fieldset>
 
+    <fieldset class="dal-scene-facts" id="openingGalSettings">
+      <legend>本局演出</legend>
+      <div class="dal-scene-fact-grid">
+        <div class="dal-switch">
+          <input type="checkbox" id="openingGalMode" aria-controls="openingGalChoicesRow">
+          <label for="openingGalMode">以 Gal 剧场模式开局</label>
+        </div>
+        <div class="dal-switch" id="openingGalChoicesRow" hidden>
+          <input type="checkbox" id="openingGalChoices" checked>
+          <label for="openingGalChoices">开启舞台行动分支</label>
+        </div>
+      </div>
+      <small id="openingGalHint" role="status" hidden>已开启 Gal 剧场，开场发送后将自动进入舞台。点一下补全，再点推进。读完可点选、微调或自由输入。Esc 暂回聊天。</small>
+    </fieldset>
+
     <details class="dal-adv" id="sumOpeningBody" open>
       <summary id="sumOpeningLabel">开场白</summary>
       <p class="dal-opening-message" id="sumOpeningText"></p>
@@ -698,6 +713,7 @@
     </details>
     <p class="dal-posted-guide">右下角星盘悬浮球可随时打开<strong>小手机</strong>、<strong>天宫市地图</strong>与<strong>剧情推进</strong>。</p>
     <div class="dal-posted-actions" id="openingPostedActions">
+      <button class="dal-btn ghost" id="btnOpeningResumeStory" type="button" hidden>继续阅读</button>
       <button class="dal-btn ghost" id="btnOpeningReply" type="button" hidden>让 AI 回复</button>
       <button class="dal-btn ghost" id="btnOpeningOpenMap" type="button" hidden>天宫市地图</button>
       <button class="dal-btn ghost" id="btnOpeningOpenStory" type="button" hidden>剧情推进</button>

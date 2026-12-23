@@ -1,4 +1,4 @@
-// 普通版的更新、换卡与显示检查。
+// 合并卡的热更新、换卡与显示检查。
 import { esc } from '../lib/dom.js';
 
 const GUIDE_SHOTS = [
@@ -19,51 +19,82 @@ const GUIDE_SHOTS = [
   }
 ];
 
+const PHONE_SHOTS = [
+  {
+    "title": "① 打开铅笔",
+    "desc": "本例有 3 项待赴约。点手机顶栏的小铅笔，再选「剧情 → 约定」。",
+    "url": "/art/guide/v20-home-438c0c67d0.png"
+  },
+  {
+    "title": "② 修改约定",
+    "desc": "展开要改的约定，把状态改为「已履行」。点右上角「核对」，确认改动后再保存。",
+    "url": "/art/guide/v20-edit-ed95d17499.png"
+  },
+  {
+    "title": "③ 查看剩余日程",
+    "desc": "这时还剩 2 项待赴约。月历只列本月有日期的安排，点「全部日程」可看其余记录。",
+    "url": "/art/guide/v20-agenda-0845fd4756.png"
+  }
+];
+
+function examples(shots,ratio) {
+  return `
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,224px),1fr));gap:12px">
+    ${shots.map(
+      item => `
+      <figure style="margin:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface-2,rgba(0,0,0,0.03))">
+        <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(item.url)}" alt="${esc(item.title)}" loading="lazy" style="display:block;width:100%;aspect-ratio:${ratio};object-fit:contain;background:#121622"></a>
+        <figcaption style="padding:9px 11px">
+          <strong style="display:block;font-size:13.5px;margin-bottom:3px">${esc(item.title)}</strong>
+          <span class="ws-muted" style="font-size:12.5px;line-height:1.5">${esc(item.desc)}</span>
+        </figcaption>
+      </figure>`,
+    ).join('')}
+  </div>`;
+}
+
 export function renderGuide(root) {
   root.innerHTML = `
     <div class="ws-container ws-narrow" style="padding-top:18px;padding-bottom:36px">
       <section class="ws-panel" style="margin-bottom:18px">
         <div class="ws-panel-head" style="margin-bottom:10px">
           <div>
-            <h1 style="margin:0;font-size:21px">约会大作战 P-v1.9.4 · 更新与换卡指南</h1>
-            <p class="ws-muted" style="margin:4px 0 0;font-size:13.5px">修复了新卡导入时世界书变空、部分预设的隐藏注释导致整轮变量更新被跳过的问题。相册收录 7 位角色共 225 张插画（含四糸乃 30 张）。</p>
+            <h1 style="margin:0;font-size:21px">约会大作战 P-v2.0 · 更新与换卡指南</h1>
+            <p class="ws-muted" style="margin:4px 0 0;font-size:13.5px">一张卡，两种玩法。原生聊天和 Gal 剧场共用当前存档。想接着玩旧聊天，优先在原卡里热更新。</p>
           </div>
         </div>
 
         <h2 style="font-size:16px;margin:14px 0 10px">一、在旧卡里更新</h2>
-        <p><strong>先看主世界书的条数。</strong> 等导入完成，选中本卡绑定的书并清空搜索。显示 0 条时先保留草稿，刷新酒馆，再重新选卡。条目回来了就可以继续玩。</p>
+        <p><strong>先备份角色卡、聊天和主世界书。</strong> 确认当前卡绑定的主世界书有内容，打开「创意工坊 → 已导入」，点「一键热更至 v2.0」。更新后仍用原来的卡和聊天，卡名和书名可能保留旧版本号。</p>
+        <p><strong>主世界书显示 0 条？</strong> 先清空搜索，等导入完成。若还是 0 条，请先保存草稿，刷新酒馆再重新选卡。条目回来了就可以继续更新。</p>
         <p>若刷新后仍为空，先备份聊天和同名书，再点「角色管理 → 更多… → 导入角色卡的世界书」。这会覆盖同名书。若已有手改或本局资料，请先核对备份，不要直接覆盖。</p>
-        <p>普通版 P-v1.9.3 和 P-v1.9.4 的原书都是 259 条。旧版条数可能不同。恢复后再打开「创意工坊 → 已导入」检查更新。世界书正常的玩家只需先备份聊天，再直接热更。</p>
-        <p>若显示「工坊入口更新（第 1/2 步）」，先更新入口，等脚本重新加载后再点「完成第 2/2 步主卡更新」。按钮无响应时刷新酒馆页面再进工坊。以工坊显示已同步至 v1.9.4 为准。</p>
+        <p>P-v1.9.3 和 P-v1.9.4 原书均为 259 条。V2 新增一条剧场规则，整本 260 条，其中 255 条随工坊更新，5 条保留本局资料。有自建条目时总数会更多。</p>
+        <p>若显示「工坊入口更新（第 1/2 步）」，先更新入口，等脚本重新加载后再点「完成第 2/2 步主卡更新」。按钮无响应时刷新酒馆页面再进工坊。以工坊显示已同步至 v2.0 为准。</p>
         <p><strong>上一轮变量全部显示“已跳过”？</strong> 如果那条回复仍是最后一楼，先确认原文里的更新块完整。更新后点一次「重新处理变量」，再核对时间和人物。若仅部分通过、已手调过数值或后面还有新楼，请先保留存档，在聊天副本里核对。</p>
         <p>新回复若包含重复建档或局部异常，卡片会只跳过无效单条并保留其余有效变量变化，展开楼层「变量更新」即可查看真实保存结果。同楼点酒馆原生「继续生成」会自动合并前段已结算的物品、约定与好感，不再冲掉前段进度或手动改过的变量。</p>
-        <p>旧卡和绑定世界书的名字可能仍带原版本号。热更新默认保留本局 5 槽、当前章节开关与你改过的官方条目正文；若希望全量对齐官方新版世界书，可在更新前勾选「覆盖手改过的官方条目，强制同步最新世界书」（原手改内容会自动存为停用的 <code>[手改留档]</code> 备份，自建撞号条目自动顺延编号保留）。</p>
-        <p>直接导入新卡时，PNG 与 JSON 二选一。导入同名的 259 条世界书，启用 16 条局部正则和 4 个角色脚本。已经导入内嵌书的玩家不用再挂第二份独立书。</p>
+        <p>热更新默认保留本局资料、当前章节开关和手改过的官方条目。自建条目与新条目撞号时会自动换号保留。想用官方内容覆盖手改时，可参看下方第 4 条。</p>
+        <p><strong>新玩家直接导入整卡。</strong> 卡名「约会大作战P-v2.0-Gal」保留了 Gal 字样，两种玩法都在里面。PNG 和 JSON 二选一，导入同名内嵌世界书，启用 18 条局部正则和 4 个角色脚本。已导入内嵌书就不用再挂备用书。新卡不会自动搬迁不同名旧卡的聊天。</p>
         <h2 style="font-size:16px;margin:14px 0 10px">这一版游玩时有什么变化？</h2>
-        <p><strong>剧情模式</strong>下，本幕事件可以随着时间、地点和人物行动自然发生，无需先点推进。时间过去不代表这幕已经结束。你仍可以留在日常、改变事件走向，或在分歧处直接用正文做选择。</p>
-        <p><strong>变量更新</strong>里，短结果靠右，写不下会另起一行，长段落从字段名下方对齐。点开整卡明细可以查看单项。</p>
-        <p><strong>小手机</strong>仍会保存正文里的来信，不再重复亮未读红点。长按气泡或用鼠标右键，操作菜单会浮在消息上方或下方。选中的引用、表情和附件会留在输入框上方。连发仍会自动合并。</p>
+        <p><strong>原生聊天与 Gal 剧场</strong>　新开局可勾选剧场模式。已有聊天可从酒馆魔杖里的「约战终端 → Gal 剧场」进入，按 Esc 暂回聊天。回看支持搜索台词和添加书签。</p>
+        <p><strong>手机顶栏的铅笔</strong>　可编辑世界、玩家、角色和剧情变量。在备忘录中点开约定还能改状态或删除。点「核对」查看改动，确认后只写入当前楼层选中的回复。</p>
+        <p><strong>待赴约</strong>　正文短信仍进会话，旧短信里自动识别出的邀约也不再计数，无须删聊天。正式约定只算待履行项，手机私聊的邀约仍会单独提醒。月历只看当月，点「全部日程」可核对其余安排。</p>
+        <p><strong>手机聊天</strong>　新局内置 Izumi 预设，旧局沿用原设置。可以等对方先开口，长按气泡或点鼠标右键可引用消息。群聊可改群名、管理成员、写公告、解散或删除。</p>
+        <p><strong>图鉴</strong>　8 位角色共 255 张图，含园神凛祢的 22 张剧情插画和 8 张手机照片。专用立绘、插画、部分背景和音频首次加载需要联网。旧卡热更后，缺少的通用背景和临时人物图也会按需联网读取。</p>
+        <p><strong>剧情模式</strong>　事件可随时间、地点和人物行动自然发生。可以留在日常、改变走向，或在分歧处直接用正文做选择。</p>
 
-        <h2 style="font-size:16px;margin:14px 0 10px">开场与面板示例</h2>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,224px),1fr));gap:12px">
-          ${GUIDE_SHOTS.map(
-            item => `
-            <figure style="margin:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface-2,rgba(0,0,0,0.03))">
-              <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(item.url)}" alt="${esc(item.title)}" loading="lazy" style="display:block;width:100%;aspect-ratio:16/11;object-fit:contain;background:#121622"></a>
-              <figcaption style="padding:9px 11px">
-                <strong style="display:block;font-size:13.5px;margin-bottom:3px">${esc(item.title)}</strong>
-                <span class="ws-muted" style="font-size:12.5px;line-height:1.5">${esc(item.desc)}</span>
-              </figcaption>
-            </figure>`,
-          ).join('')}
-        </div>
+        <h2 style="font-size:16px;margin:14px 0 10px">在手机里修改约定</h2>
+        ${examples(PHONE_SHOTS, "390/844")}
+        <details style="margin-top:14px">
+          <summary style="cursor:pointer;margin-bottom:10px">开场、路线图与相册示例（旧版界面）</summary>
+          ${examples(GUIDE_SHOTS, "16/11")}
+        </details>
       </section>
 
       <section class="ws-panel" style="margin-bottom:18px">
         <h2 style="font-size:16px;margin:0 0 10px">二、换卡时怎么保留旧资料</h2>
         <ol style="margin:0;padding-left:20px;line-height:1.75;font-size:13.8px">
           <li style="margin-bottom:8px">
-            <strong>迁聊天记录 + 变量 + 小手机短信（只需 1 个 <code>.jsonl</code> 文件）</strong><br>
+            <strong>换卡续玩时，先迁移聊天记录（<code>.jsonl</code>）</strong><br>
             在旧版角色卡打开酒馆左下角菜单点「导出聊天 (<code>.jsonl</code>)」，切换到新版角色卡后点「导入聊天」。打开导入的聊天，核对末楼的角色状态、小手机短信和动态。确认资料齐全前请保留旧卡与备份。
           </li>
           <li style="margin-bottom:8px">
