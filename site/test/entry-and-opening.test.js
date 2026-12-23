@@ -642,11 +642,11 @@ test('已导入页热更防死循环与真实状态守卫', () => {
   assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
   assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
   assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
-  assert.ok(indexHtml.includes('/js/main.js?v=200'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(indexHtml.includes('/js/main.js?v=201'), 'index.html 应带版本参数破除边缘 JS 缓存');
   assert.ok(mainSrc.includes('./views/imports.js?v=200'), 'main.js 应同步破除 imports.js 边缘缓存');
-  assert.ok(mainSrc.includes('./views/guide.js?v=200'), '换卡指南应加载当前补丁说明');
+  assert.ok(mainSrc.includes('./views/guide.js?v=201'), '换卡指南应加载当前补丁说明');
   const guide = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'guide.js'), 'utf8');
-  assert.match(guide, /P-v2\.0 · 更新与换卡指南/);
+  assert.match(guide, /P-v2\.0\.1 · 更新与换卡指南/);
   assert.match(guide, /260 条.*255 条.*5 条/);
   assert.match(guide, /正文短信.*不再计数/);
   assert.match(guide, /0 条.*刷新酒馆[\s\S]*备份.*导入角色卡的世界书.*覆盖同名书/);
