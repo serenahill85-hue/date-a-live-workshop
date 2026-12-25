@@ -2,6 +2,14 @@
 
 《约会大作战》SillyTavern 角色卡极简创意工坊全栈站点、卡内桥接入口脚本与【约战·开场建档】联动工程。
 
+## 许可范围
+
+本项目的原创源代码采用 [MIT 许可证](LICENSE)。
+
+图片、插画、立绘、截图、音频、字体、角色设定、剧情文本等非代码素材均不在 MIT 授权范围内，包括嵌入源文件的素材。第三方代码和素材适用各自的许可或权利声明。
+
+The [MIT License](LICENSE) applies only to original source code in this project. Non-code assets, including those embedded in source files, are excluded. Third-party materials remain subject to their respective terms.
+
 ## 目录结构
 
 - `site/`：创意工坊全栈应用（Node 24 原生 `node:sqlite` + 零依赖极简前端 + 卡内 Shadow DOM 桥接入口）
