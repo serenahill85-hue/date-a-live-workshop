@@ -13,6 +13,8 @@
 *.env
 *密钥*
 *secret*
+# 工坊公开头像，secretary 是角色名的一部分
+!/site/web/art/chat-avatars/compact/karen_secretary-e418857a13.webp
 *.pem
 *.key
 *.p12
