@@ -1,8 +1,8 @@
 {
   "baseCardFile": "约会大作战P-v1.6.json",
   "baseSha256": "1b0f2e126cb3ff90d1b4685d8402a66011cb730d6113c12db14ddf28f4985c28",
-  "baseVersion": "2.0.3",
-  "worldName": "约会大作战P-v2.0.3-Gal",
+  "baseVersion": "2.0.4",
+  "worldName": "约会大作战P-v2.0.4-Gal",
   "openingRegexId": "ec7aca68-1cf0-4c4e-ba2d-51431c4e0869",
   "coreScriptIds": [
     "dal-mvu-loader-v1",

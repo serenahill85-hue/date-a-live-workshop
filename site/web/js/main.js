@@ -5,7 +5,7 @@ import { authState, initAuth, onAuthChange, openLoginDialog } from './lib/auth.j
 import { callHost, embedded } from './lib/bridge.js';
 import { buildHref, currentRoute, navigate, onRouteChange } from './lib/router.js';
 import { renderAdmin } from './views/admin.js';
-import { renderGuide } from './views/guide.js?v=203';
+import { renderGuide } from './views/guide.js?v=204';
 import { renderHome } from './views/home.js';
 import { renderImports } from './views/imports.js?v=200';
 import { renderOriginal } from './views/original.js';
