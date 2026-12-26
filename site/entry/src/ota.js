@@ -167,6 +167,7 @@ async function readPrimaryBook(host, name) {
 export async function collectLocalCardHashes(host) {
   const entries = Object.create(null);
   const uidByName = Object.create(null);
+  const positions = Object.create(null);
   const regexes = {};
   const scripts = {};
 
@@ -176,6 +177,7 @@ export async function collectLocalCardHashes(host) {
   for (const e of canonicalEntries(wbList).values()) {
     if (isProtectedOpeningEntryName(e?.name)) continue;
     if (Number.isInteger(e.uid)) uidByName[e.name] = e.uid;
+    if (e.position) positions[e.name] = [e.position.order, e.position.depth];
     entries[e.name] = sha256Hex(hashInput('entry', e));
   }
 
@@ -195,7 +197,7 @@ export async function collectLocalCardHashes(host) {
     }
   } catch {}
 
-  return { entries, regexes, scripts, edition, entryHashVersion: 2, layoutVersion: 1, layoutPatch: 2, uidByName };
+  return { entries, regexes, scripts, edition, entryHashVersion: 2, layoutVersion: 1, layoutPatch: 2, uidByName, positions };
 }
 
 export function detectLocalOtaWorldbookRestore(hashes, ledger) {
@@ -307,11 +309,43 @@ function collectModdedTargets(ledger, primaryBook = null) {
   };
 }
 
+// 本地值未改才跟随官方。只记实际写入的字段，回退时可避开后来手改的值。
+const positionFields = ['order', 'depth'];
+function positionChanges(item, local) {
+  if (!item.previousPosition || !local) return [];
+  const changes = [];
+  for (const [i, field] of positionFields.entries()) {
+    const from = local[i], old = item.previousPosition[i], to = item.data.position?.[field];
+    if (Number.isFinite(from) && Number.isFinite(old) && Number.isFinite(to) && old !== to && from !== to)
+      changes.push({ field, from, to, conflict: from !== old });
+  }
+  return changes;
+}
+
+function mergeEntry(item, cur, keepBody, force, edits) {
+  const changes = positionChanges(item, positionFields.map(k => cur?.position?.[k]))
+    .filter(change => force || !change.conflict);
+  if (keepBody && !changes.length) return cur;
+  const next = keepBody ? cloneJson(cur) : { ...cloneJson(cur), ...cloneJson(item.data) };
+  if (typeof cur?.enabled === 'boolean') next.enabled = cur.enabled;
+  if (Object.hasOwn(item, 'previousPosition') && cur?.position && next.position) {
+    for (const field of positionFields) {
+      if (Number.isFinite(cur.position[field])) next.position[field] = cur.position[field];
+    }
+    for (const { field, from, to } of changes) {
+      next.position[field] = to;
+      edits?.push({ name: cur.name, field, from, to });
+    }
+  }
+  return next;
+}
+
 export function classifyOtaEntryChanges(delta, localHashes = null, ledger = null) {
   const modded = collectModdedTargets(ledger, ledger?.bookName);
   const entryHashes = localHashes?.entries && typeof localHashes.entries === 'object' ? localHashes.entries : null;
   const appliedMap = priorOfficialHashes(ledger);
   const cleanEntries = [];
+  const positionConflicts = [];
   const userModifiedEntries = [];
 
   for (const item of Array.isArray(delta?.entries) ? delta.entries : []) {
@@ -322,11 +356,18 @@ export function classifyOtaEntryChanges(delta, localHashes = null, ledger = null
       cleanEntries.push(name);
       continue;
     }
-    if (curHash === item.hash) continue;
+    const changes = positionChanges(item, localHashes?.positions?.[name]);
+    for (const change of changes) {
+      if (change.conflict) positionConflicts.push(name + ' · ' + (change.field === 'order' ? '顺序' : '深度') + ' ' + change.from + ' → ' + change.to);
+    }
+    if (item.positionOnly || curHash === item.hash) {
+      if (changes.some(c => !c.conflict)) cleanEntries.push(name);
+      continue;
+    }
     if (isEntryUserModified(item, curHash, appliedMap[name])) userModifiedEntries.push(name);
     else cleanEntries.push(name);
   }
-  return { cleanEntries, userModifiedEntries };
+  return { cleanEntries, userModifiedEntries, positionConflicts };
 }
 
 // 只为当前书补齐旧版缺省字段，其他书的快照（含未知字段）原样带回。
@@ -451,6 +492,7 @@ function mergeRollbackFrames(olderRaw, newerRaw) {
     retiredOrder: { ...newer.retiredOrder, ...older.retiredOrder },
     retiredRegexOrder: { ...newer.retiredRegexOrder, ...older.retiredRegexOrder },
     postEntryHashes: { ...older.postEntryHashes, ...newer.postEntryHashes },
+    positionEdits: [...(older.positionEdits || []), ...(newer.positionEdits || [])],
     ...regexes,
     ...scripts,
     addedScriptDataKeys,
@@ -591,12 +633,11 @@ function stageModBackupUpdate(ledger, backupSideList, modBackupRecordsMap, kind,
   let mergedPayload;
   let addedScriptKeys = [];
   if (kind === 'entry') {
-    const keepEnabled = typeof prevPayload?.enabled === 'boolean' ? prevPayload.enabled : newOfficialData.enabled;
-    mergedPayload = {
-      ...(isObj(prevPayload) ? cloneJson(prevPayload) : {}),
-      ...cloneJson(newOfficialData),
-      enabled: keepEnabled,
-    };
+    const item = newOfficialData;
+    const hash = prevPayload && sha256Hex(hashInput('entry', prevPayload));
+    const keepBody = item.positionOnly || isEntryUserModified(item, hash, priorOfficialHashes(ledger)[item.data.name]);
+    mergedPayload = mergeEntry(item, prevPayload, keepBody, false);
+    if (mergedPayload === prevPayload) return { updated: false };
   } else if (kind === 'script') {
     const prevData = isObj(prevPayload?.data) ? cloneJson(prevPayload.data) : {};
     const nextData = isObj(newOfficialData?.data) ? cloneJson(newOfficialData.data) : {};
@@ -779,6 +820,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
     entries: [],
     addedEntryNames: [],
     postEntryHashes: {},
+    positionEdits: [],
     retiredOrder: {},
     retiredRegexOrder: {},
     regexes: [],
@@ -824,7 +866,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
       if (modded.addedEntries.has(name)) continue;
       const modBackupKey = modded.getEntryBackupKey(name);
       if (modBackupKey) {
-        const res = stageModBackupUpdate(initialLedger, backupSideNext, modBackupRecordsMap, 'entry', modBackupKey, item.data);
+        const res = stageModBackupUpdate(initialLedger, backupSideNext, modBackupRecordsMap, 'entry', modBackupKey, item);
         if (res.postHash) appliedEntryHashes[name] = res.postHash;
         continue;
       }
@@ -832,10 +874,19 @@ export async function applyOfficialOta(host, delta, options = {}) {
       if (idx >= 0) {
         const cur = wbNext[idx];
         const curHash = hashEntry(cur);
-        const modified = curHash !== hashEntry(item.data) && isEntryUserModified(item, curHash, appliedEntryHashes[name]);
+        const modified = !item.positionOnly && curHash !== hashEntry(item.data) && isEntryUserModified(item, curHash, appliedEntryHashes[name]);
+        const keepBody = item.positionOnly || (modified && preserveUserEdits);
+        const next = mergeEntry(item, cur, keepBody, !preserveUserEdits, rawFrame.positionEdits);
         if (modified && preserveUserEdits) {
           preservedEntryNames.push(name);
           stageOfficialRefForUserEdit(primaryBook, backupSideNext, officialRefsMap, name, item.data);
+        }
+        if (keepBody) {
+          if (next !== cur) {
+            wbNext[idx] = next;
+            wbDirty = true;
+            updatedEntriesCount++;
+          }
           continue;
         }
         if (modified) {
@@ -845,12 +896,12 @@ export async function applyOfficialOta(host, delta, options = {}) {
           archivedEntries++;
         }
         rawFrame.entries.push(cloneJson(cur));
-        const keepEnabled = typeof cur.enabled === 'boolean' ? cur.enabled : item.data.enabled;
-        wbNext[idx] = { ...cloneJson(cur), ...cloneJson(item.data), enabled: keepEnabled };
+        wbNext[idx] = next;
         const nextHash = sha256Hex(hashInput('entry', wbNext[idx]));
         appliedEntryHashes[name] = nextHash;
         rawFrame.postEntryHashes[name] = nextHash;
       } else {
+        if (item.positionOnly) continue;
         rawFrame.addedEntryNames.push(name);
         const addedEntry = cloneJson(item.data);
         wbNext.push(addedEntry);
@@ -1094,7 +1145,7 @@ export async function rollbackOfficialOta(host, expectedBook) {
   const uninstalledEntryModBackups = (snap.modBackups || []).filter(
     m => m?.kind === 'entry' && m.prevPayload && !modded.getEntryBackupKey(m.targetKey) && !modded.addedEntries.has(m.targetKey),
   );
-  if (primaryBook && (snap.entries.length || snap.relocations.length || snap.addedEntryNames.length || uninstalledEntryModBackups.length)) {
+  if (primaryBook && (snap.entries.length || snap.positionEdits?.length || snap.relocations.length || snap.addedEntryNames.length || uninstalledEntryModBackups.length)) {
     wbInitial = cloneJson(await readPrimaryBook(host, primaryBook));
     const wbList = cloneJson(wbInitial);
 
@@ -1140,6 +1191,9 @@ export async function rollbackOfficialOta(host, expectedBook) {
         }
         const keepEnabled = typeof cur.enabled === 'boolean' ? cur.enabled : oldEntry.enabled;
         wbList[idx] = { ...cloneJson(oldEntry), enabled: keepEnabled };
+        if (snap.positionEdits && oldEntry.position && cur.position) {
+          for (const field of positionFields) if (Number.isFinite(cur.position[field])) wbList[idx].position[field] = cur.position[field];
+        }
       } else {
         wbList.push(cloneJson(oldEntry));
       }
@@ -1152,6 +1206,14 @@ export async function rollbackOfficialOta(host, expectedBook) {
       restoreSingleEntry(mb.prevPayload, mb.postHash);
     }
 
+    if (snap.positionEdits?.length) {
+      const restored = canonicalEntries(wbList);
+      for (const {name, field, from, to} of [...snap.positionEdits].reverse()) {
+        if (!positionFields.includes(field) || isProtectedOpeningEntryName(name) || modded.getEntryBackupKey(name) || modded.addedEntries.has(name)) continue;
+        const row = restored.get(name);
+        if (row?.position?.[field] === to) row.position[field] = from;
+      }
+    }
     for (const { name, from, to } of [...snap.relocations].reverse()) {
       const row = wbList.find(e => (e.name || e.comment) === name && e.uid === to);
       if (row && !wbList.some(e => e.uid === from)) row.uid = from;
@@ -1228,6 +1290,11 @@ export async function rollbackOfficialOta(host, expectedBook) {
       const restored = cloneJson(oldSc);
       if (idx >= 0) {
         const curSc = scList[idx];
+        // Unchanged script controls were never part of the update. Keep later choices.
+        if (curSc.id === oldSc.id && curSc.id === 'dal-mvu-loader-v1') {
+          restored.enabled = curSc.enabled;
+          restored.button = cloneJson(curSc.button);
+        }
         const otaAddedKeys = new Set(snap.addedScriptDataKeys?.[oldSc.id] || []);
         if (isObj(curSc?.data)) {
           const hashes = backup?.postDataHashes || snap.scriptDataHashes?.[oldSc.id];

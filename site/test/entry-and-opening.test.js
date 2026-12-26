@@ -18,7 +18,7 @@ import { upsertLibrarySpirit } from '../entry/src/spirits.js';
 import { createStHost } from '../entry/src/host.js';
 import { startWorkshopEntry } from '../entry/src/main.js';
 import { applyRuntimeMediaHooks } from '../entry/src/media.js';
-import { applyOfficialOta, collectLocalCardHashes, resolveEffectiveCardVersion, rollbackOfficialOta, sha256Hex } from '../entry/src/ota.js';
+import { applyOfficialOta, classifyOtaEntryChanges, collectLocalCardHashes, resolveEffectiveCardVersion, rollbackOfficialOta, sha256Hex } from '../entry/src/ota.js';
 import { loadSpiritLibrary } from '../entry/src/spirits.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -642,13 +642,15 @@ test('已导入页热更防死循环与真实状态守卫', () => {
   assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
   assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
   assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
-  assert.ok(indexHtml.includes('/js/main.js?v=202'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(indexHtml.includes('/js/main.js?v=203'), 'index.html 应带版本参数破除边缘 JS 缓存');
   assert.ok(mainSrc.includes('./views/imports.js?v=200'), 'main.js 应同步破除 imports.js 边缘缓存');
-  assert.ok(mainSrc.includes('./views/guide.js?v=202'), '换卡指南应加载当前补丁说明');
+  assert.ok(mainSrc.includes('./views/guide.js?v=203'), '换卡指南应加载当前补丁说明');
   const guide = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'guide.js'), 'utf8');
-  assert.match(guide, /P-v2\.0\.2 · 更新与换卡指南/);
+  assert.match(guide, /P-v2\.0\.3 · 更新与换卡指南/);
   assert.match(guide, /260 条.*255 条.*5 条/);
   assert.match(guide, /正文短信.*不再计数/);
+  assert.match(guide, /全局或预设.*重新检查[\s\S]*让 AI 回复[\s\S]*最近一次有效场景/);
+  assert.doesNotMatch(guide, /添加书签/);
   assert.match(guide, /0 条.*刷新酒馆[\s\S]*备份.*导入角色卡的世界书.*覆盖同名书/);
   assert.match(guide, /重新处理变量.*无需再请求模型.*重试额外模型解析.*保留原文和变量/);
 });
@@ -2024,4 +2026,47 @@ test('宿主沿用同一数组时，普通模组后续步骤失败仍能恢复�
   ]});
   await assert.rejects(executeImportPlan(host,plan),/保存失败/);
   assert.deepEqual({rows:books[primary],scripts},original);
+});
+
+test('只改顺序或深度时不换正文，独立保留手改字段和热更后的修改', async () => {
+  for (const force of [false, true]) {
+    const {host, books} = createMockHostEnvironment();
+    const name = '[通讯] 小手机往来';
+    const row = () => books['约会大作战·主书'].find(e => e.name === name);
+    const data = {uid:285, name, content:'官方', enabled:true, position:{type:'at_depth', order:3386, depth:2}};
+    const init = {...data, content:'我的', enabled:false, position:{...data.position, order:3390, depth:1}};
+    books['约会大作战·主书'].push(structuredClone(init));
+    const hashes = await collectLocalCardHashes(host);
+    assert.deepEqual(hashes.positions[name], [3390,1]);
+    const item = {data, previousPosition:[3385,1], likelyUserModified:true};
+    const delta = {original:{cardVersion:'2.0.3'}, entries:[item]};
+    const changes = classifyOtaEntryChanges(delta, hashes);
+    assert.equal(changes.positionConflicts.length, 1);
+    await applyOfficialOta(host, delta, {preserveUserEdits:!force});
+    assert.equal(row().content, force ? '官方' : '我的');
+    assert.equal(row().enabled, false);
+    assert.equal(row().position.order, force ? 3386 : 3390);
+    assert.equal(row().position.depth, 2);
+    if (!force) row().content = '改于更新之后';
+    row().position.depth = 3;
+    await rollbackOfficialOta(host);
+    assert.equal(row().content, force ? '我的' : '改于更新之后');
+    assert.deepEqual(row().position, {...init.position, depth:3});
+  }
+});
+
+test('纯顺序升级保留原条目及开关，回退只还原写入过的字段', async () => {
+  const {host, books} = createMockHostEnvironment();
+  const saved = () => books['约会大作战·主书'][0];
+  saved().position.depth = 1;
+  const prior = structuredClone(saved());
+  const item = { positionOnly:true, previousPosition:[10,1],
+    data:{name:prior.name, content:'不能写回', position:{order:20,depth:1}} };
+  const delta = { original:{cardVersion:'2.0.3'},entries:[item] };
+  await applyOfficialOta(host,delta);
+  assert.deepEqual(saved(), {...prior,position:{...prior.position,order:20}});
+  saved().position.depth = 8;
+  saved().content = '新手改';
+  await rollbackOfficialOta(host);
+  assert.deepEqual(saved(), {...prior,content:'新手改',position:{...prior.position,depth:8}});
 });

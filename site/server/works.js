@@ -279,7 +279,7 @@ export function workRoutes(router, { db, config, limiter }) {
     // script bytes already match but the running iframe has not yet reloaded.
     if (needsEntryUpgrade(delta, client)) {
       const full = buildOriginalOtaDelta(db, config.cardId, {});
-      return updaterOnly(full, client);
+      return updaterOnly({ ...full, needsPositions: delta.needsPositions }, client);
     }
     return delta;
   });

@@ -209,6 +209,7 @@ export function knownOfficialHashes(db, cardId) {
   if (historyHashCache.has(cardId)) return historyHashCache.get(cardId);
 
   const origRows = db.prepare('SELECT id, ota_json FROM originals WHERE card_id = ? ORDER BY id ASC').all(cardId);
+  const versions = new Map();
   const entries = new Map();
   const regexes = new Map();
   const scripts = new Map();
@@ -243,8 +244,14 @@ export function knownOfficialHashes(db, cardId) {
     if (!g.ota_json) continue;
     try {
       const snap = JSON.parse(g.ota_json);
+      const version = normalizeVerString(snap.cardVersion);
+      const prior = new Map();
+      if (version) versions.set(version, { positions:prior,
+        buttons:new Map((snap.scripts || []).map(s => [s.id, JSON.stringify(s.data?.button)])) });
       for (const e of snap?.entries || []) {
         addHash(entries, e.name, e.hash);
+        const p = e.data?.position;
+        if (Number.isFinite(p?.order) && Number.isFinite(p?.depth)) prior.set(e.name, [p.order, p.depth]);
         if (e.data) addHash(entries, e.name, partHash('entry', e.data));
       }
       for (const r of snap?.regexes || []) addHash(regexes, r.id, r.hash);
@@ -261,7 +268,7 @@ export function knownOfficialHashes(db, cardId) {
       }
     }
   }
-  const out = { originalsCount: origRows.length, entries, regexes, scripts };
+  const out = { originalsCount: origRows.length, entries, regexes, scripts, versions };
   historyHashCache.set(cardId, out);
   return out;
 }
@@ -396,6 +403,7 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
 
   if (ota && entryHashes && Object.keys(entryHashes).length > 0) {
     const known = knownOfficialHashes(db, cardId);
+    const prior = versionOutdated && known.versions?.get(clientVer)?.positions;
     let missingEntries = 0;
     let outdatedOfficialEntries = 0;
     let userModifiedEntries = 0;
@@ -407,6 +415,8 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
       } else if (curH !== e.hash && curH !== e.legacyHash) {
         if (known.entries.get(e.name)?.has(curH)) outdatedOfficialEntries++;
         else userModifiedEntries++;
+      } else if (prior && changedPosition(e, prior.get(e.name), hashes.positions?.[e.name])) {
+        outdatedOfficialEntries++;
       }
     }
     const hasObsolete = Boolean(ota.layout && (
@@ -451,6 +461,13 @@ export function checkOriginalOta(db, cardId, { cardVer = '', hashes = null } = {
   };
 }
 
+// 顺序、深度独立于正文指纹。只比较已登记版本，旧值不明时不推测手改。
+function changedPosition(entry, before, local) {
+  const p = entry.data?.position;
+  return before && [p?.order, p?.depth].some((value, i) =>
+    Number.isFinite(value) && value !== before[i] && value !== local?.[i]);
+}
+
 function hasMovedEntries(layout, uids) {
   return uids && layout.some(([uid,name]) => Object.hasOwn(uids, name) && uids[name] !== uid);
 }
@@ -462,7 +479,7 @@ export function needsEntryUpgrade(delta, clientHashes) {
   if (!delta?.layout || !clientHashes) return false;
   // 1.9 旧入口只接受原卡名，1.9.1 旧入口还不认识新版指纹和写入顺序。
   const version = compareVersions(delta.original?.cardVersion, '1.9.1');
-  return clientHashes.layoutVersion !== 1 ||
+  return delta.needsPositions === true || clientHashes.layoutVersion !== 1 ||
     (version >= 0 && !(clientHashes.layoutPatch >= 1)) ||
     (clientHashes.layoutPatch === 1 && compareVersions(delta.original?.cardVersion, '1.9.4') >= 0 &&
       delta.scripts?.some(s => s.id === ENTRY_SCRIPT_ID) && hasMovedEntries(delta.layout, clientHashes.uidByName)) ||
@@ -505,9 +522,14 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
   const regexHashes = clientHashes?.regexes && typeof clientHashes.regexes === 'object' ? clientHashes.regexes : null;
   const scriptHashes = clientHashes?.scripts && typeof clientHashes.scripts === 'object' ? clientHashes.scripts : null;
 
+  const previous = known.versions?.get(clientVer);
+  const prior = !sameOrNewerClient && previous?.positions;
+  let needsPositions = false;
   const changedEntries = (entryHashes ? ota.entries.filter(e => {
     const local = entryHashes[e.name];
-    return !local || (local !== e.hash && local !== e.legacyHash);
+    const moved = local && prior && changedPosition(e, prior.get(e.name), clientHashes.positions?.[e.name]);
+    if (moved && !clientHashes.positions) needsPositions = true;
+    return moved || !local || (local !== e.hash && local !== e.legacyHash);
   }) : ota.entries).map(e => {
     const knownSet = known.entries.get(e.name);
     const localHash = entryHashes ? entryHashes[e.name] : null;
@@ -520,13 +542,33 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
     );
     return {
       ...e,
+      ...(clientHashes.positions && localHash ? {
+        previousPosition: prior ? prior.get(e.name) ?? null : null,
+        positionOnly: localHash === e.hash || localHash === e.legacyHash,
+      } : {}),
       knownHashes: knownSet ? [...knownSet] : [e.hash],
       likelyUserModified,
     };
   });
   const changedRegexes = regexHashes ? ota.regexes.filter(r => regexHashes[r.id] !== r.hash) : ota.regexes;
-  const changedScripts = scriptHashes ? ota.scripts.filter(s => scriptHashes[s.id] !== s.hash) : ota.scripts;
+  const changedScripts = !scriptHashes ? ota.scripts : ota.scripts
+    .filter(s => scriptHashes[s.id] !== s.hash)
+    .map(s => {
+      // Existing updaters merge the patch into the local script. Do not send
+      // unchanged factory switches and buttons over a player's preferences.
+      if (!scriptHashes[s.id] || !previous?.buttons.has(s.id) ||
+          previous.buttons.get(s.id) !== JSON.stringify(s.data.button)) return s;
+      const { enabled, button, ...data } = s.data;
+      return { ...s, data };
+    });
   const userModifiedEntries = changedEntries.filter(e => e.likelyUserModified).map(e => e.name);
+  // A redundant layout makes older updaters reserialize the entire primary book.
+  // Send it only when there is work to do or the client cannot prove its layout.
+  const retired = ota.layout && baselines.obsolete.filter(([,name]) => !ota.layout.some(([,n]) => n === name));
+  const layoutUnchanged = ota.edition === 'unified' && !changedEntries.length &&
+    clientHashes.layoutVersion === 1 && clientHashes.layoutPatch >= 2 && clientHashes.entryHashVersion >= 2 &&
+    ota.layout?.every(([uid,name]) => clientHashes.uidByName?.[name] === uid) &&
+    !retired.some(([,name]) => entryHashes?.[name]);
 
   return {
     original: {
@@ -540,6 +582,7 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
       createdAt: orig.created_at,
     },
     counts: ota.counts,
+    ...(needsPositions ? { needsPositions: true } : {}),
     deltaCounts: {
       entries: changedEntries.length,
       userModifiedEntries: userModifiedEntries.length,
@@ -548,9 +591,9 @@ export function buildOriginalOtaDelta(db, cardId, clientHashes = {}) {
       cgs: BUILTIN_CGS.length,
     },
     userModifiedEntries,
-    ...(ota.layout ? {
+    ...(ota.layout && !layoutUnchanged ? {
       layout: ota.layout,
-      retired: baselines.obsolete.filter(([,name]) => !ota.layout.some(([,n]) => n === name)).map(([uid, name, id]) => ({
+      retired: retired.map(([uid, name, id]) => ({
         uid, name, id, hashes: [...(known.entries.get(name) || [])],
       })),
     } : {}),

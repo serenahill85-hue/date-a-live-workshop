@@ -144,3 +144,82 @@ test('原创精灵包和开局允许酒馆称呼，保留危险脚本与其他�
     assert.throws(() => normalizeSpirit({ ...spirit, background: background + extra }), /脚本|模板/);
   }
 });
+
+test('顺序或深度单独变化也能升级，旧入口先收脚本，已到目标值不重发', t => {
+  const db = database(t);
+  const phone = '[通讯] 小手机往来';
+  const add = (version, order, depth) => {
+    const c = card(version, '不变的正文');
+    const row = c.data.character_book.entries[0];
+    Object.assign(row, { id: 285, comment: phone, insertion_order: order });
+    Object.assign(row.extensions, { position: 4, depth });
+    importOriginal(db, { cardId, card: c });
+  };
+  add('2.0.2', 3385, 1);
+  const entry = buildOriginalOtaDelta(db, cardId).entries[0];
+  const old = { layoutVersion: 1, layoutPatch: 2, entryHashVersion: 2, entries: { [phone]: entry.hash } };
+  for (const [version, order, depth] of [['2.0.3',3386,1], ['2.0.4',3385,2]]) {
+    add(version, order, depth);
+    const cardVer = '2.0.2';
+    const delta = hashes => buildOriginalOtaDelta(db, cardId, { ...hashes, cardVer });
+    assert.equal(updaterOnly(delta(old), old).updaterOnly, true);
+    const hashes = { ...old, positions: { [phone]: [3385,1] } };
+    const bundle = delta(hashes);
+    assert.equal(updaterOnly(bundle, hashes), bundle);
+    assert.equal(bundle.entries.length, 1);
+    assert.equal(bundle.entries[0].positionOnly, true);
+    assert.deepEqual(bundle.entries[0].previousPosition, [3385,1]);
+    assert.equal(checkOriginalOta(db,cardId,{cardVer,hashes}).driftCounts.outdatedOfficialEntries, 1);
+    hashes.positions[phone] = [order,depth];
+    assert.equal(delta(hashes).entries.length, 0);
+    assert.equal(checkOriginalOta(db,cardId,{cardVer:version,hashes}).hasUpdate, false);
+    assert.equal(buildOriginalOtaDelta(db,cardId,{...hashes,cardVer:'1.8.9'}).entries.length, 0);
+  }
+});
+
+test('热更后 MVU 自行登记快捷按钮或玩家隐藏按钮，不会反复提示重新同步', t => {
+  const db = database(t);
+  const scriptId = 'dal-mvu-loader-v1';
+  const make = version => {
+    const c = card(version,'正文');
+    c.data.extensions.tavern_helper.scripts.push({id:scriptId, name:'MVU',content:'// '+version,
+      button:{enabled:true,buttons:['重新处理变量','重试额外模型解析'].map(name=>({name,visible:true}))}});
+    importOriginal(db, {cardId,card:c});
+    return buildOriginalOtaDelta(db,cardId);
+  };
+  const before = make('2.0.2'), after = make('2.0.3');
+  const entry = before.entries[0], old=before.scripts.find(s=>s.id===scriptId);
+  const local = structuredClone(old.data);
+  local.enabled=false;
+  local.button.buttons[0].visible=false;
+  local.button.buttons.push({name:'增量校正额外模型解析',visible:false},{name:'自定义按钮',visible:true});
+  assert.equal(partHash('script',local),old.hash);
+  const hashes = {entries:{[name]:entry.hash},scripts:{[scriptId]:old.hash}};
+  const update = buildOriginalOtaDelta(db,cardId,{...hashes,cardVer:'2.0.2'});
+  const patch = update.scripts.find(s=>s.id===scriptId);
+  const installed = {...local,...patch.data};
+  assert.equal(installed.enabled,false);
+  assert.deepEqual(installed.button,local.button);
+  assert.equal(installed.content,after.scripts.find(s=>s.id===scriptId).data.content);
+  hashes.scripts[id]=after.scripts.find(s=>s.id===id).hash;
+  hashes.scripts[scriptId]=partHash('script',installed);
+  assert.equal(checkOriginalOta(db,cardId,{cardVer:'2.0.3',hashes}).hasUpdate,false);
+  assert.equal(buildOriginalOtaDelta(db,cardId,{...hashes,cardVer:'2.0.3'}).scripts.length,0);
+  assert.notEqual(partHash('script',{...installed,content:'旧正文'}),patch.hash);
+});
+
+test('只升级脚本且全书编号不变时不触发整书重写，移号、缺失和老入口仍带目录', t => {
+  const db = database(t);
+  for (const version of ['2.0.2','2.0.3']) importOriginal(db,{cardId,card:card(version,'同一正文')});
+  const full = buildOriginalOtaDelta(db,cardId);
+  const client = {cardVer:'2.0.2',layoutVersion:1,layoutPatch:2,entryHashVersion:2,
+    entries:{[name]:full.entries[0].hash},uidByName:{[name]:92},scripts:{[id]:'old'}};
+  const small = buildOriginalOtaDelta(db,cardId,client);
+  assert.equal(small.layout,undefined);
+  assert.equal(small.retired,undefined);
+  assert.equal(small.scripts.length,1);
+  for(const changes of [{uidByName:{[name]:111}},{uidByName:{}},{layoutPatch:1},{entries:{[name]:'changed'}}]) {
+    const delta = buildOriginalOtaDelta(db,cardId,{...client,...changes});
+    assert.deepEqual(delta.layout,full.layout);
+  }
+});

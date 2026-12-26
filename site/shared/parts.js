@@ -620,11 +620,12 @@ export function contentOf(kind, data) {
   }
   if (kind === 'script') {
     const { id, enabled, data: _data, export_with, info, ...rest } = data;
-    // MVU adds local convenience actions after startup. These aren't a new
-    // release. All other buttons and the script body still participate.
+    // MVU registers its own shortcuts at runtime. Only the two actions shipped
+    // with the card identify the loader. Visibility is a player preference.
     if (id === 'dal-mvu-loader-v1' && Array.isArray(rest.button?.buttons)) {
-      const localActions = new Set(['重新读取初始变量', '快照楼层', '重演楼层', '清除旧楼层变量']);
-      rest.button = { ...rest.button, buttons: rest.button.buttons.filter(b => !localActions.has(b.name)) };
+      const shipped = new Set(['重新处理变量', '重试额外模型解析']);
+      rest.button = { enabled:true, buttons:rest.button.buttons
+        .filter(b => shipped.has(b.name)).map(b => ({name:b.name, visible:true})) };
     }
     return rest;
   }

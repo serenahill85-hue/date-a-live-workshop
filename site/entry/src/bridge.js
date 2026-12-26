@@ -41,7 +41,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const preserveUserEdits = payload?.preserveUserEdits !== false;
       const { delta, hashes, bookName } = await fetchOfficialOtaDelta(host, normalizedSiteOrigin);
       const ledger = await loadCurrentLedger(host);
-      const { cleanEntries, userModifiedEntries } = classifyOtaEntryChanges(delta, hashes, ledger);
+      const { cleanEntries, userModifiedEntries, positionConflicts } = classifyOtaEntryChanges(delta, hashes, ledger);
       const dc = delta?.deltaCounts || {};
       const lines = [
         `目标版本：${delta.original.label}（卡内版本 ${delta.original.cardVersion}）`,
@@ -54,11 +54,15 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       if (dc.scripts) partsDesc.push(`核心脚本 ${dc.scripts} 条`);
       if (dc.cgs) partsDesc.push(`内置云端插画目录 ${dc.cgs} 项`);
       lines.push(partsDesc.length ? `本次落盘变更：${partsDesc.join(' · ')}` : '组件哈希已一致，仅同步最新版本号与插画目录');
+      if (positionConflicts.length) {
+        lines.push((preserveUserEdits ? '保留手改的顺序或深度，右侧为官方值。' : '将覆盖手改的顺序或深度，可从快照回退。') +
+          positionConflicts.slice(0, 3).join('、') + (positionConflicts.length > 3 ? ' 等 ' + positionConflicts.length + ' 处' : ''));
+      }
       if (userModifiedEntries.length > 0) {
         const preview = userModifiedEntries.slice(0, 3).join('、') + (userModifiedEntries.length > 3 ? ` 等 ${userModifiedEntries.length} 条` : '');
         lines.push(
           preserveUserEdits
-            ? `检测到你手改过世界书条目（${preview}）：本次默认跳过覆盖以保留你的本地修改，官方新版将另存至工坊备份书供随时对照。`
+            ? `检测到你手改过世界书条目（${preview}）：保留本地正文与关键词，未手改的顺序和深度仍可同步。新版另存至工坊备份书。`
             : `注意：你选择了强制重置官方全量世界书，将覆盖手改条目（${preview}，原手改版将另存为停用的「[手改留档]」条目）。`,
         );
       }
