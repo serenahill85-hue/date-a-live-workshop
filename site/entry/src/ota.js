@@ -3,8 +3,9 @@
 // 2) 向云端拉取增量差分包，严格保护 [本局] 5 槽（UID 265~269）、保留玩家当前章节开关与已装工坊模组
 // 3) 写入前自动把旧版被改部件快照存入备份世界书，支持断网一键回退至热更前状态
 // 4) 检测酒馆流式生成状态，生成回复途中禁止改写角色脚本防截断
+import { sha256Hex as digest } from '../../shared/digest.js';
 import { ENTRY_SCRIPT_ID, PROTECTED_OPENING_ENTRY_NAMES } from '../../shared/card-catalog.js';
-import { hashInput, stableStringify } from '../../shared/parts.js';
+import { hashInput, stableStringify, workHashInput } from '../../shared/parts.js';
 import { localEdition, canonicalEntries, nextEntryUid, releaseLayout, retireEntries, alignEntries, checkLayout } from './edition.js';
 import { applyRuntimeMediaHooks } from './media.js';
 import { BACKUP_BOOK_NAME, backupEntryName, captureLedger, loadCurrentLedger, loadLedger, saveLedger } from './store.js';
@@ -27,58 +28,7 @@ function isProtectedOpeningEntryName(name) {
   return !nm || PROTECTED_OPENING_ENTRY_NAMES.has(nm) || /^\[本局\]/.test(nm);
 }
 
-// 紧凑纯 JS UTF-8 SHA-256（与服务端 node:crypto sha256 逐字节一致，不依赖 HTTPS window.crypto.subtle）
-const SHA256_K = [
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-export function sha256Hex(str) {
-  const bytes = new TextEncoder().encode(String(str ?? ''));
-  const bitLen = bytes.length * 8;
-  const totalLen = (((bytes.length + 9 + 63) >> 6) << 6);
-  const buf = new Uint8Array(totalLen);
-  buf.set(bytes);
-  buf[bytes.length] = 0x80;
-  const view = new DataView(buf.buffer);
-  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(totalLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-  const w = new Int32Array(64);
-
-  for (let off = 0; off < totalLen; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getInt32(off + i * 4, false);
-    for (let i = 16; i < 64; i++) {
-      const x = w[i - 15], y = w[i - 2];
-      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
-      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
-    }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-    for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) | 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) | 0;
-      h = g; g = f; f = e; e = (d + t1) | 0;
-      d = c; c = b; b = a; a = (t1 + t2) | 0;
-    }
-    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
-    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
-  }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
-}
+export const sha256Hex = digest;
 
 export function normalizeVerString(raw) {
   return String(raw || '')
@@ -136,6 +86,7 @@ async function fetchWithEndpointFallback(host, primaryOrigin, subPath, init = {}
   try {
     return await host.fetchJson(`${cleanPrimary}${subPath}`, init);
   } catch (primaryErr) {
+    if (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(cleanPrimary)) throw primaryErr;
     try {
       const ptr = await host.fetchJson(R2_ENDPOINT_POINTER);
       const altOrigin = String(ptr?.siteOrigin || '').trim().replace(/\/+$/, '');
@@ -164,7 +115,7 @@ async function readPrimaryBook(host, name) {
   return rows;
 }
 
-export async function collectLocalCardHashes(host) {
+export async function collectLocalCardHashes(host, localEntries) {
   const entries = Object.create(null);
   const uidByName = Object.create(null);
   const positions = Object.create(null);
@@ -176,6 +127,7 @@ export async function collectLocalCardHashes(host) {
   const edition = localEdition(host.currentCardVersion(), wbList);
   for (const e of canonicalEntries(wbList).values()) {
     if (isProtectedOpeningEntryName(e?.name)) continue;
+    localEntries?.set(e.name, e);
     if (Number.isInteger(e.uid)) uidByName[e.name] = e.uid;
     if (e.position) positions[e.name] = [e.position.order, e.position.depth];
     entries[e.name] = sha256Hex(hashInput('entry', e));
@@ -243,6 +195,7 @@ function collectModdedTargets(ledger, primaryBook = null) {
   const addedScriptNames = new Set();
 
   for (const inst of Object.values(ledger?.installed || {})) {
+    if (inst.paused) continue;
     for (const rec of inst?.records || []) {
       if (!rec || !rec.kind) continue;
       if (rec.kind === 'entry') {
@@ -340,7 +293,7 @@ function mergeEntry(item, cur, keepBody, force, edits) {
   return next;
 }
 
-export function classifyOtaEntryChanges(delta, localHashes = null, ledger = null) {
+export function classifyOtaEntryChanges(delta, localHashes = null, ledger = null, positionNames = new Set()) {
   const modded = collectModdedTargets(ledger, ledger?.bookName);
   const entryHashes = localHashes?.entries && typeof localHashes.entries === 'object' ? localHashes.entries : null;
   const appliedMap = priorOfficialHashes(ledger);
@@ -358,6 +311,7 @@ export function classifyOtaEntryChanges(delta, localHashes = null, ledger = null
     }
     const changes = positionChanges(item, localHashes?.positions?.[name]);
     for (const change of changes) {
+      if (change.conflict) positionNames.add(name);
       if (change.conflict) positionConflicts.push(name + ' · ' + (change.field === 'order' ? '顺序' : '深度') + ' ' + change.from + ' → ' + change.to);
     }
     if (item.positionOnly || curHash === item.hash) {
@@ -554,13 +508,38 @@ export async function hasOtaRollbackSnapshot(host) {
   return Boolean(status?.canRollback);
 }
 
-export async function checkOfficialOta(host, siteOrigin) {
+function entryComparisonText(row) {
+  const strategy = row?.strategy || {};
+  return [
+    '关键词　' + (strategy.keys || []).join('、'),
+    '副关键词　' + (strategy.keys_secondary?.keys || []).join('、'),
+    '顺序　' + (row?.position?.order ?? '—') + '　深度　' + (row?.position?.depth ?? '—'),
+    '', row?.content || '',
+  ].join('\n');
+}
+
+// 只在卡内打开热更清单时组装，后台查新不向站点发送玩家正文。
+export function otaConflicts(entries, hashes, ledger, localEntries) {
+  const positions = new Set();
+  const { userModifiedEntries } = classifyOtaEntryChanges({ entries }, hashes, ledger, positions);
+  const touched = new Set([...userModifiedEntries, ...positions]);
+  return entries.flatMap(item => {
+    const name = item.data?.name || item.name;
+    if (!touched.has(name)) return [];
+    const local = localEntries.get(name);
+    const official = mergeEntry(item, local, item.positionOnly, true);
+    return [{ name, position: positions.has(name), local: entryComparisonText(local), official: entryComparisonText(official) }];
+  });
+}
+
+export async function checkOfficialOta(host, siteOrigin, preview = false) {
+  const localEntries = preview ? new Map() : null;
   const ledger = await loadCurrentLedger(host);
   const baseCardVer = normalizeVerString(host.currentCardVersion());
   const effectiveVer = resolveEffectiveCardVersion(host, ledger);
   let hashes;
   try {
-    hashes = await collectLocalCardHashes(host);
+    hashes = await collectLocalCardHashes(host, localEntries);
   } catch (error) {
     const blockedReason = error?.storedEntries > 0 ? error.message :
       ledger.bookName ? BOOK_UNAVAILABLE : '请先导入并绑定原卡的主世界书。';
@@ -575,7 +554,7 @@ export async function checkOfficialOta(host, siteOrigin) {
     data = await fetchWithEndpointFallback(host, siteOrigin, '/api/originals/ota-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cardVer: queryVer, hashes }),
+      body: JSON.stringify({ cardVer: queryVer, hashes, ...(preview ? { preview: true } : {}) }),
     });
   } catch {
     data = await fetchWithEndpointFallback(
@@ -589,9 +568,11 @@ export async function checkOfficialOta(host, siteOrigin) {
   // Before publication a local patch is newer than the public original.
   // Its different article and script hashes must not suggest a downgrade.
   const ahead = data?.current?.cardVersion && compareVersions(effectiveVer, data.current.cardVersion) > 0;
+  const { previewEntries = [], ...summary } = data || {};
   const manualRestoreDetected = !ahead && Boolean(data?.manualRestoreDetected || localMissingRestore);
   return {
-    ...data,
+    ...summary,
+    ...(preview ? { conflicts: otaConflicts(previewEntries, hashes, ledger, localEntries) } : {}),
     hasUpdate: !data?.blockedReason && !ahead && Boolean(data?.hasUpdate || localMissingRestore),
     manualRestoreDetected,
     effectiveVer,
@@ -699,29 +680,17 @@ function stageOfficialRefForUserEdit(book, backupSideList, officialRefsMap, entr
   else backupSideList.push(node);
 }
 
-function upsertRollbackArchiveEntry(wbList, entry) {
-  const archiveBaseName = `${OTA_ROLLBACK_ARCHIVE_PREFIX}${entry.name}`;
-  const targetSig = sha256Hex(hashInput('entry', { ...entry, name: archiveBaseName, enabled: false }));
-  const alreadyArchived = wbList.some(
-    e =>
-      !e?.enabled &&
-      String(e?.name || '').startsWith(archiveBaseName) &&
-      sha256Hex(hashInput('entry', { ...e, name: archiveBaseName, enabled: false })) === targetSig,
-  );
-  if (alreadyArchived) return;
-
-  let candidateName = archiveBaseName;
-  let suffix = 2;
-  while (wbList.some(e => e?.name === candidateName)) {
-    candidateName = `${archiveBaseName} (${suffix})`;
-    suffix++;
-  }
-  wbList.push({
-    ...cloneJson(entry),
-    uid: nextEntryUid(wbList),
-    name: candidateName,
-    enabled: false,
-  });
+// 回退再同步时复用相同留档，手改的正文、关键词、顺序或深度不同仍会分别保留。
+function archiveEntry(wbList, entry, prefix = OTA_ROLLBACK_ARCHIVE_PREFIX, layout) {
+  const base = prefix + entry.name;
+  const signature = row => workHashInput('entry', {...row, name:base, enabled:false});
+  const original = signature(entry);
+  let name = base, suffix = 1;
+  const archived = wbList.filter(e => e.name === base || String(e.name).startsWith(base + ' ('));
+  if (archived.some(row => !row.enabled && signature(row) === original)) return false;
+  while (archived.some(row => row.name === name)) name = base + ' (' + (++suffix) + ')';
+  wbList.push({...cloneJson(entry), uid:nextEntryUid(wbList, layout), name, comment:name, enabled:false, disable:true});
+  return true;
 }
 
 function sameScript(a, b) {
@@ -766,7 +735,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
     throw new Error('当前是 Gal 试玩版，普通版更新会覆盖剧场内容。请保留本卡，等 v2.0 合流后再更新。');
   }
   if (compareVersions(prevVer, targetVer) > 0) throw new Error('当前卡片比工坊版本新，已取消更新。');
-  const preserveUserEdits = options.preserveUserEdits !== false;
+  const overwrite = Array.isArray(options.overwriteNames) ? new Set(options.overwriteNames) : null;
   const changedEntries = !updaterOnly && Array.isArray(delta.entries) ? delta.entries : [];
   const changedRegexes = !updaterOnly && Array.isArray(delta.regexes) ? delta.regexes : [];
   const changedScripts = (Array.isArray(delta.scripts) ? delta.scripts : [])
@@ -778,6 +747,9 @@ export async function applyOfficialOta(host, delta, options = {}) {
   const layout = updaterOnly ? null : releaseLayout(delta);
   const modded = collectModdedTargets(initialLedger, primaryBook);
   const appliedEntryHashes = { ...priorOfficialHashes(initialLedger) };
+  // 提取作者稿需要比较位置等完整字段，不能用 OTA 仅比较正文和触发词的指纹。
+  // 沿用增量包的官方指纹，跟随本书的热更记录一起回退。
+  const sourceHashes = { ...initialLedger.ota?.sourceHashes };
 
   const backupEntriesInitial = cloneJson(await host.ensureWorldbook(BACKUP_BOOK_NAME, { create: true }));
   const frames = readOtaSnapshotFrames(backupEntriesInitial);
@@ -854,7 +826,10 @@ export async function applyOfficialOta(host, delta, options = {}) {
       }
       preservedEntryNames.push(e.name);
     });
-    for (const name of retiredNames) delete appliedEntryHashes[name];
+    for (const name of retiredNames) {
+      delete appliedEntryHashes[name];
+      delete sourceHashes['entry:' + name];
+    }
     wbDirty = retiredNames.length > 0;
   }
   if (changedEntries.length) {
@@ -863,6 +838,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
       const name = item?.data?.name || item?.name;
       if (isProtectedOpeningEntryName(name)) continue;
       if (layout && !layout.known.has(name)) throw new Error('更新包中存在不属于本版本的条目。');
+      if (item.legacyHash) sourceHashes['entry:' + name] = item.legacyHash;
       if (modded.addedEntries.has(name)) continue;
       const modBackupKey = modded.getEntryBackupKey(name);
       if (modBackupKey) {
@@ -875,11 +851,17 @@ export async function applyOfficialOta(host, delta, options = {}) {
         const cur = wbNext[idx];
         const curHash = hashEntry(cur);
         const modified = !item.positionOnly && curHash !== hashEntry(item.data) && isEntryUserModified(item, curHash, appliedEntryHashes[name]);
-        const keepBody = item.positionOnly || (modified && preserveUserEdits);
-        const next = mergeEntry(item, cur, keepBody, !preserveUserEdits, rawFrame.positionEdits);
-        if (modified && preserveUserEdits) {
-          preservedEntryNames.push(name);
-          stageOfficialRefForUserEdit(primaryBook, backupSideNext, officialRefsMap, name, item.data);
+        const force = overwrite ? overwrite.has(name) : options.preserveUserEdits === false;
+        const moved = positionChanges(item, [cur.position?.order, cur.position?.depth]).some(change => change.conflict);
+        const keepBody = item.positionOnly || (modified && !force);
+        const next = mergeEntry(item, cur, keepBody, force, rawFrame.positionEdits);
+        if (modified || moved) {
+          if (force) {
+            if (archiveEntry(wbNext, cur, '[手改留档] ', layout)) archivedEntries++;
+          } else {
+            preservedEntryNames.push(name);
+            stageOfficialRefForUserEdit(primaryBook, backupSideNext, officialRefsMap, name, item.data);
+          }
         }
         if (keepBody) {
           if (next !== cur) {
@@ -888,12 +870,6 @@ export async function applyOfficialOta(host, delta, options = {}) {
             updatedEntriesCount++;
           }
           continue;
-        }
-        if (modified) {
-          const archiveName = '[手改留档] ' + (cur.comment || name);
-          const uid = nextEntryUid(wbNext, layout);
-          wbNext.push({ ...cloneJson(cur), uid, name: archiveName, comment: archiveName, enabled: false, disable: true });
-          archivedEntries++;
         }
         rawFrame.entries.push(cloneJson(cur));
         wbNext[idx] = next;
@@ -925,6 +901,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
   if (layout?.regex && !modded.isAddedRegex(layout.regex) && !modded.getRegexBackupKey(layout.regex)) {
     const pos = rxNext.findIndex(r => r?.id === layout.regex);
     if (pos >= 0) {
+      delete sourceHashes['regex:' + layout.regex];
       rawFrame.retiredRegexOrder[layout.regex] = pos;
       rawFrame.regexes.push(...rxNext.splice(pos, 1));
       rxDirty = true;
@@ -935,6 +912,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
       const id = item?.data?.id || item?.id;
       const rxName = item?.data?.script_name || item?.name || '';
       if (!id) continue;
+      if (item.hash) sourceHashes['regex:' + id] = item.hash;
       if (modded.isAddedRegex(id, rxName)) continue;
       const modBackupKey = modded.getRegexBackupKey(id, rxName);
       if (modBackupKey) {
@@ -1032,6 +1010,7 @@ export async function applyOfficialOta(host, delta, options = {}) {
     canRollback: true,
     counts: updated,
     appliedEntryHashes,
+    sourceHashes,
     cgs: updaterOnly ? initialLedger.ota?.cgs || [] : cloneJson(delta.cgs || []),
   } };
 
@@ -1160,7 +1139,7 @@ export async function rollbackOfficialOta(host, expectedBook) {
       const curHash = sha256Hex(hashInput('entry', cur));
       if (postHash && curHash !== postHash) {
         wbList.splice(idx, 1);
-        upsertRollbackArchiveEntry(wbList, cur);
+        archiveEntry(wbList, cur);
       } else {
         wbList.splice(idx, 1);
       }
@@ -1187,7 +1166,7 @@ export async function rollbackOfficialOta(host, expectedBook) {
         const preHash = sha256Hex(hashInput('entry', oldEntry));
         const curHash = sha256Hex(hashInput('entry', cur));
         if (postHash && curHash !== postHash && curHash !== preHash) {
-          upsertRollbackArchiveEntry(wbList, cur);
+          archiveEntry(wbList, cur);
         }
         const keepEnabled = typeof cur.enabled === 'boolean' ? cur.enabled : oldEntry.enabled;
         wbList[idx] = { ...cloneJson(oldEntry), enabled: keepEnabled };

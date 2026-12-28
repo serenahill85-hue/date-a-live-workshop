@@ -5,7 +5,10 @@ import { ensureAuth } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
 import { buildHref, navigate } from '../lib/router.js';
 import { BUILTIN_AVATARS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';
-import { KIND_LABEL, OP_LABEL, INVERSE_FIELDS, INVERSE_TIERS } from '/shared/parts.js';
+import { lineDiff } from '../lib/line-diff.js';
+import { authorLink, intimate, isHidden, tagLinks } from '../lib/gallery.js';
+import { downloadBundle, selectBundle } from '../lib/bundle.js';
+import { KIND_LABEL, OP_LABEL, INVERSE_FIELDS, INVERSE_TIERS, partImageHashes, compileStoryEntry, formatRegexDiff } from '/shared/parts.js';
 
 const PRESET_AVATAR_MAP = new Map(BUILTIN_AVATARS.map(a => [`preset:${a.key}`, a.artPath]));
 
@@ -34,13 +37,21 @@ export async function renderWork(container, workId, appCtx) {
     return;
   }
 
+  const masked = intimate(work);
+  if (masked && isHidden()) {
+    container.innerHTML = `<div class="ws-empty">
+      <p>这件作品已按本机偏好隐藏。可在顶栏切回遮罩模式。</p>
+      <a data-nav href="${esc(buildHref('/'))}" class="btn">返回画廊</a>
+    </div>`;
+    return;
+  }
   const installed = appCtx.hostStatus?.installed?.[work.id] || null;
   const hasUpdate = installed && Number(work.version) > Number(installed.version || 0);
 
   const spirits = work.parts.filter(p => p.kind === 'spirit');
   const saves = work.parts.filter(p => p.kind === 'save');
-  const artParts = work.parts.filter(p => p.kind === 'avatar' || p.kind === 'cg');
-  const techParts = work.parts.filter(p => p.kind === 'entry' || p.kind === 'regex' || p.kind === 'script');
+  const artParts = work.parts.filter(p => ['avatar', 'cg', 'standee', 'scene', 'sticker', 'theme'].includes(p.kind) && p.data);
+  const inspectable = work.parts.some(p => !['spirit', 'save', 'cg', 'avatar'].includes(p.kind));
 
   const coreTouched = work.parts.some(p => p.core);
   const remoteUrls = [...new Set(work.parts.flatMap(p => p.remoteUrls || []))];
@@ -51,10 +62,10 @@ export async function renderWork(container, workId, appCtx) {
   }
 
   container.innerHTML = `
-    <div class="ws-detail">
+    <div class="ws-detail${masked ? ' ws-masked' : ''}">
       <div class="ws-detail-nav">
         <a data-nav href="${esc(buildHref('/'))}" class="ws-back">${icon('back')}<span>返回</span></a>
-        <div style="display:flex;gap:8px;align-items:center">
+        <div class="ws-actions">
           ${work.canEdit ? `<a data-nav href="${esc(buildHref(`/w/${encodeURIComponent(work.id)}/edit`))}" class="btn">更新版本</a>` : ''}
           ${work.canEdit ? `<button type="button" class="btn danger" id="btnWithdrawWork">撤回</button>` : ''}
           <button type="button" class="btn" id="btnReportWork">举报</button>
@@ -65,9 +76,11 @@ export async function renderWork(container, workId, appCtx) {
         <div>
           <h1 class="ws-detail-title">${esc(work.title)}</h1>
           <div class="ws-detail-sub">
-            <span>${esc(work.author?.name || '匿名')}</span>
+            ${authorLink(work.author)}
             <span>·</span>
             <span>v${work.version}</span>
+            ${work.updatedAt ? `<span>更新于 ${dateLabel(work.updatedAt)}</span>` : ''}
+            ${work.featured ? '<span class="ws-pick">精选</span>' : ''}
             <span>·</span>
             <span id="workDlCount">${work.downloads || 0} 导入</span>
             ${work.wbMode === 'separate' && work.bookName ? `<span>· 独立世界书「${esc(work.bookName)}」</span>` : ''}
@@ -78,13 +91,18 @@ export async function renderWork(container, workId, appCtx) {
             ${icon('heart')}<span id="workLikeCount">${work.likes || 0}</span>
           </button>
           ${embedded && installed ? `<button type="button" class="btn danger" id="btnUninstallWork">卸载</button>` : ''}
+          ${embedded ? '<button type="button" class="btn" id="btnDownloadWork">下载作品包</button>' : ''}
           <button type="button" class="btn primary" id="btnImportWork">
             ${icon('download')}<span>${esc(primaryLabel)}</span>
           </button>
         </div>
       </header>
 
-      ${!embedded ? `<div class="ws-notice">免登录可直接下载 JSON 包；在酒馆角色卡封面点「创意工坊」打开本页即可一键写入卡内。</div>` : ''}
+      ${work.tags?.length ? `<div class="ws-actions">${tagLinks(work.tags)}</div>` : ''}
+      ${renderHistory(work.versions)}
+      ${masked ? `<div class="ws-notice ws-actions"><span>图片含亲密内容</span>
+        <button type="button" class="btn" id="revealArt" aria-pressed="false">显示这件作品的图片</button></div>` : ''}
+      ${!embedded ? `<div class="ws-notice">下载后在角色卡的「创意工坊 → 已导入」选择本地作品包即可安装。</div>` : ''}
       ${coreTouched ? `<div class="ws-notice warn">此作品会修改原卡核心规则或内置脚本，导入时将自动为你备份原内容，卸载可一键还原。</div>` : ''}
       ${remoteUrls.length ? `<div class="ws-notice danger">此作品包含外部网络地址：${esc(remoteUrls.slice(0, 3).join('、'))}</div>` : ''}
 
@@ -92,7 +110,7 @@ export async function renderWork(container, workId, appCtx) {
         typeof work.cover === 'string' &&
         work.cover.startsWith('/api/images/') &&
         (!spirits.length || work.cover !== `/api/images/${String(spirits[0]?.data?.avatar || '').toLowerCase()}.webp`) &&
-        !artParts.some(p => `/api/images/${p.data?.image}.webp` === work.cover)
+        !artParts.some(p => partImageHashes(p.kind, p.data).some(h => `/api/images/${h}.webp` === work.cover))
           ? `<div class="ws-detail-poster"><img src="${esc(work.cover)}" alt="${esc(work.title)} 封面海报"></div>`
           : ''
       }
@@ -102,12 +120,32 @@ export async function renderWork(container, workId, appCtx) {
       ${spirits.map(p => renderSpiritDossier(p.data, work.cover)).join('')}
       ${saves.map(p => renderSaveCard(p.data)).join('')}
       ${artParts.length ? renderArtGallery(artParts) : ''}
-      ${work.parts.length > 1 || techParts.length ? renderPartsSelector(work.parts) : ''}
+      ${work.parts.length > 1 || inspectable ? renderPartsSelector(work.parts) : ''}
     </div>`;
 
-  // 绑定亲密图片点击切换清晰度
-  $$('.ws-art-thumb.is-blurred', container).forEach(box => {
-    box.addEventListener('click', () => box.classList.toggle('is-blurred'));
+  $('#revealArt', container)?.addEventListener('click', e => {
+    const hidden = $('.ws-detail', container).classList.toggle('ws-masked');
+    $$('[data-private]', container).forEach(box => {
+      box.classList.toggle('is-blurred', hidden);
+      box.setAttribute('aria-pressed', String(!hidden));
+    });
+    e.currentTarget.setAttribute('aria-pressed', String(!hidden));
+    e.currentTarget.textContent = hidden ? '显示这件作品的图片' : '重新遮罩图片';
+  });
+  $$('[data-private]', container).forEach(box => {
+    box.addEventListener('click', () => {
+      box.classList.toggle('is-blurred');
+      box.setAttribute('aria-pressed', String(!box.classList.contains('is-blurred')));
+    });
+  });
+  $$('[data-toggle-code]', container).forEach(btn => {
+    btn.onclick = () => {
+      const box = document.getElementById(`partCode_${btn.dataset.toggleCode}`);
+      if (!box) return;
+      if (!box.hasChildNodes()) box.innerHTML = renderPartInspect(work.parts.find(p => String(p.ord) === btn.dataset.toggleCode));
+      box.hidden = !box.hidden;
+      btn.textContent = box.hidden ? '查看内容' : '收起';
+    };
   });
 
   // 全选 / 取消全选部件
@@ -134,7 +172,7 @@ export async function renderWork(container, workId, appCtx) {
   });
 
   // 一键导入（免登录）或独立浏览器下载 JSON
-  $('#btnImportWork', container)?.addEventListener('click', async () => {
+  const importOrDownload = async event => {
     const boxes = $$('input[data-part-ord]', container);
     const selectedOrds = boxes.length
       ? boxes.filter(b => b.checked).map(b => Number(b.dataset.partOrd))
@@ -145,10 +183,10 @@ export async function renderWork(container, workId, appCtx) {
       return;
     }
 
-    const btn = $('#btnImportWork', container);
+    const btn = event.currentTarget;
     btn.disabled = true;
     try {
-      if (embedded) {
+      if (embedded && btn.id === 'btnImportWork') {
         const res = await callHost('importWork', { workId: work.id, selectedOrds });
         if (res?.cancelled) {
           btn.disabled = false;
@@ -159,14 +197,9 @@ export async function renderWork(container, workId, appCtx) {
         toast(`已导入「${work.title}」`);
         await renderWork(container, work.id, appCtx);
       } else {
-        const bundle = await api(`/api/works/${encodeURIComponent(work.id)}/bundle`);
-        bundle.parts = bundle.parts.filter(p => selectedOrds.includes(p.ord));
-        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `约战工坊-${work.title}-v${work.version}.json`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        const query = selectedOrds.length < work.parts.length ? `?ords=${selectedOrds.join(',')}` : '';
+        const bundle = await api(`/api/works/${encodeURIComponent(work.id)}/bundle${query}`);
+        downloadBundle(selectBundle(bundle, selectedOrds, partImageHashes));
         await api(`/api/works/${encodeURIComponent(work.id)}/downloaded`, { method: 'POST' }).catch(() => {});
         toast('已下载作品包 JSON');
       }
@@ -175,7 +208,9 @@ export async function renderWork(container, workId, appCtx) {
     } finally {
       btn.disabled = false;
     }
-  });
+  };
+  $('#btnImportWork', container)?.addEventListener('click', importOrDownload);
+  $('#btnDownloadWork', container)?.addEventListener('click', importOrDownload);
 
   // 卸载
   $('#btnUninstallWork', container)?.addEventListener('click', async () => {
@@ -222,7 +257,25 @@ export async function renderWork(container, workId, appCtx) {
   });
 }
 
-export function renderSpiritDossier(sp, fallbackCover = '') {
+function dateLabel(value) {
+  return esc(new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+}
+
+function renderHistory(versions) {
+  if (!versions?.length) return '';
+  const [latest, ...rest] = versions;
+  if (!latest.changelog && !rest.length) return '';
+  const row = item => `<div class="ws-history-item">
+    <span>v${esc(item.version)} · ${dateLabel(item.createdAt)}</span>
+    <p>${esc(item.changelog || (item.version === 1 ? '首次发布' : '本次未填写说明'))}</p>
+  </div>`;
+  return `<section class="ws-history">
+    ${latest.changelog ? row(latest) : ''}
+    ${rest.length ? `<details><summary>历史版本（${rest.length}）</summary>${rest.map(row).join('')}</details>` : ''}
+  </section>`;
+}
+
+export function renderSpiritDossier(sp, fallbackCover = '', avatarUrl = '') {
   if (!sp) return '';
   const encMap = { s1: '早期相遇', s2: '中期介入', s3: '后期终局' };
   const inverse = sp.startForm === 'inverse';
@@ -249,7 +302,7 @@ export function renderSpiritDossier(sp, fallbackCover = '') {
   return `
     <section class="ws-dossier" aria-label="精灵档案">
       <div class="ws-dossier-art">
-        <img src="${esc(resolveSpiritAvatarUrl(sp.avatar, fallbackCover))}" alt="${esc(sp.name)}">
+        <img src="${esc(avatarUrl || resolveSpiritAvatarUrl(sp.avatar, fallbackCover))}" alt="${esc(sp.name)}">
       </div>
       <div class="ws-dossier-main">
         <div class="ws-dossier-head">
@@ -285,27 +338,24 @@ function renderSaveCard(sv) {
 }
 
 function renderArtGallery(artParts) {
-  const tiles = artParts
-    .map(p => {
-      const d = p.data || {};
-      const isCg = p.kind === 'cg';
-      const blurred = isCg && (d.rating === 'ecchi' || d.rating === 'nsfw');
-      const imgUrl = `/api/images/${encodeURIComponent(d.image)}.webp`;
-      const label = isCg ? `${d.roleName} · ${d.title}` : `${d.roleName}${d.variant ? `（${d.variant}）` : ''}`;
-      const sub = isCg ? (d.kind === 'sp' ? `相册 · ${d.stageMin}` : `插画 · ${d.stageMin}`) : p.op === 'replace' ? '替换头像' : '新添头像';
-      return `
-        <div class="ws-art-tile ${isCg ? 'is-cg' : ''}">
-          <div class="ws-art-thumb ${blurred ? 'is-blurred' : ''}" title="${blurred ? '点击切换显示' : ''}">
-            <img src="${esc(imgUrl)}" alt="${esc(label)}" loading="lazy">
-          </div>
-          <div class="ws-art-caption">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
-            <span style="color:var(--ink-3);flex-shrink:0">${esc(sub)}</span>
-          </div>
-        </div>`;
-    })
-    .join('');
-  return `<section class="ws-art-grid">${tiles}</section>`;
+  const tiles = artParts.map(({ kind, data: d, op, name }) => {
+    const hash = partImageHashes(kind, d)[0];
+    if (!hash) return '';
+    const blurred = ['ecchi', 'nsfw'].includes(d.rating);
+    const label = kind === 'cg' ? `${d.roleName} · ${d.title}` : name || d.roleName;
+    const sub = kind === 'cg' ? `${d.kind === 'sp' ? '相册' : '插画'} · ${d.stageMin}`
+      : kind === 'avatar' ? (op === 'replace' ? '替换头像' : '新添头像') : KIND_LABEL[kind];
+    const image = `<img src="/api/images/${hash}.webp" alt="${esc(label)}" loading="lazy">`;
+    return `<div class="ws-art-tile is-${esc(kind)}">
+      ${blurred ? `<button type="button" data-private aria-pressed="false" class="ws-art-thumb is-blurred" title="点击切换显示">${image}</button>`
+        : `<div class="ws-art-thumb">${image}</div>`}
+      <div class="ws-art-caption">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
+        <span style="color:var(--ink-3);flex-shrink:0">${esc(sub)}</span>
+      </div>
+    </div>`;
+  }).join('');
+  return tiles ? `<section class="ws-art-grid">${tiles}</section>` : '';
 }
 
 function renderPartsSelector(parts) {
@@ -318,7 +368,7 @@ function renderPartsSelector(parts) {
             ? '<span style="color:var(--warn);font-size:12px">原卡该项已变动</span>'
             : '';
 
-      const detailContent = renderPartInspect(p);
+      const detailContent = p.data && !['save','spirit','cg','avatar'].includes(p.kind);
 
       return `
         <div class="ws-part-row">
@@ -329,21 +379,10 @@ function renderPartsSelector(parts) {
             ${stateHint}
             ${detailContent ? `<button type="button" class="btn" style="margin-left:auto;height:26px;padding:0 9px;font-size:12px" data-toggle-code="${p.ord}">查看内容</button>` : ''}
           </div>
-          ${detailContent ? `<div id="partCode_${p.ord}" hidden>${detailContent}</div>` : ''}
+          ${detailContent ? `<div id="partCode_${p.ord}" hidden></div>` : ''}
         </div>`;
     })
     .join('');
-
-  setTimeout(() => {
-    $$('[data-toggle-code]').forEach(btn => {
-      btn.onclick = () => {
-        const box = document.getElementById(`partCode_${btn.dataset.toggleCode}`);
-        if (!box) return;
-        box.hidden = !box.hidden;
-        btn.textContent = box.hidden ? '查看内容' : '收起';
-      };
-    });
-  }, 0);
 
   return `
     <section class="ws-parts-box">
@@ -358,20 +397,26 @@ function renderPartsSelector(parts) {
 }
 
 function renderPartInspect(p) {
-  if (!p.data) return '';
-  if (p.kind === 'entry') {
-    const keys = (p.data.strategy?.keys || []).join(', ');
-    const header = keys ? `触发词：${keys}\n\n` : '';
-    if (p.op === 'replace' && p.originalContent != null) {
-      return `<pre class="ws-code-pre">【原卡内容】\n${esc(p.originalContent.slice(0, 1200))}\n\n【替换为】\n${esc(header + p.data.content)}</pre>`;
-    }
-    return `<pre class="ws-code-pre">${esc(header + p.data.content)}</pre>`;
+  if (!p?.data) return '';
+  const d = p.data;
+  const code = value => `<pre class="ws-code-pre">${esc(value)}</pre>`;
+  if (p.kind === 'entry' || p.kind === 'regex') {
+    const value = p.kind === 'entry' ? d.content : formatRegexDiff(d);
+    const keys = d.strategy?.keys?.join('、');
+    const diff = p.op === 'replace' && p.originalContent != null;
+    return (keys ? `<p class="ws-muted">触发词 · ${esc(keys)}</p>` : '') + (diff ? lineDiff(p.originalContent, value) : code(value));
   }
-  if (p.kind === 'regex') {
-    return `<pre class="ws-code-pre">查找正则：${esc(p.data.find_regex)}\n替换为：\n${esc(String(p.data.replace_string || '').slice(0, 2000))}</pre>`;
+  if (p.kind === 'script') return code(d.content);
+  if (p.kind === 'story_pack') return code(compileStoryEntry(d).content);
+  if (p.kind === 'sticker') return code([d.character, d.name, d.meaning].filter(Boolean).join(' · '));
+  if (p.kind === 'phone_preset') return code(JSON.stringify(d.preset, null, 2));
+  if (p.kind === 'audio') {
+    const content = code(`${d.kind.toUpperCase()} · ${d.id} · ${d.name}`);
+    if (d.url) return content + code(`外部音频 · ${new URL(d.url).hostname}`);
+    return content + `<audio controls preload="none" src="/api/audio/${esc(d.hash)}.${esc(d.ext)}"></audio>`;
   }
-  if (p.kind === 'script') {
-    return `<pre class="ws-code-pre">${esc(String(p.data.content || '').slice(0, 3000))}</pre>`;
-  }
+  if (p.kind === 'standee') return code([d.character, d.outfit, d.mode === 'cutin' ? `特写 · ${d.triggers.join('、')}` : `${Object.keys(d.images).length} 张立绘与表情`].filter(Boolean).join(' · '));
+  if (p.kind === 'scene') return code([d.name, ...d.aliases, d.locationType, d.atmosphere].filter(Boolean).join(' · '));
+  if (p.kind === 'theme') return code(`${d.name} · ${d.accent} · 遮罩 ${Math.round(d.mask * 100)}%`);
   return '';
 }

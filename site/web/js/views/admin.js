@@ -39,6 +39,23 @@ export async function renderAdmin(container) {
       </section>
 
       <section class="ws-panel">
+        <div style="font-weight:600;font-size:15px">作品管理</div>
+        <div class="ws-list-rows ws-admin-works">
+          ${(data.works || []).map(w => `<div class="ws-list-item">
+            <div>
+              <a data-nav href="${esc(buildHref(`/w/${encodeURIComponent(w.id)}`))}">${esc(w.title)}</a>
+              <div class="ws-muted">${esc(w.author?.name || w.author || '')} · ${w.status === 'published' ? '已公开' : '未公开'}</div>
+            </div>
+            <div class="ws-actions">
+              <button type="button" class="btn${w.featured ? ' primary' : ''}" data-feature-work="${esc(w.id)}"
+                aria-pressed="${!!w.featured}" ${w.status !== 'published' && !w.featured ? 'disabled' : ''}>${w.featured ? '取消精选' : '精选置顶'}</button>
+              ${w.status === 'published' ? `<button type="button" class="btn danger" data-remove-work="${esc(w.id)}">下架作品</button>` : ''}
+            </div>
+          </div>`).join('') || '<div class="ws-list-item">尚无公开作品</div>'}
+        </div>
+      </section>
+
+      <section class="ws-panel">
         <div style="font-weight:600;font-size:15px">举报队列 (${data.reports.length})</div>
         ${
           data.reports.length
@@ -129,6 +146,26 @@ export async function renderAdmin(container) {
     btn.onclick = async () => {
       await api(`/api/admin/reports/${btn.dataset.resolveRep}/resolve`, { method: 'POST', body: { note: '已核查' } });
       await renderAdmin(container);
+    };
+  });
+
+  $$('[data-feature-work]', container).forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const featured = btn.getAttribute('aria-pressed') !== 'true';
+      try {
+        await api(`/api/admin/works/${encodeURIComponent(btn.dataset.featureWork)}/featured`, {
+          method: 'POST', body: { featured },
+        });
+        btn.setAttribute('aria-pressed', String(featured));
+        btn.classList.toggle('primary', featured);
+        btn.textContent = featured ? '取消精选' : '精选置顶';
+        toast(featured ? '已加入首页精选' : '已取消精选');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
     };
   });
 

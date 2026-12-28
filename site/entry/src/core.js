@@ -1,5 +1,8 @@
-// 原子导入、冲突检测、原卡备份与安全卸载引擎（覆盖全部 7 种部件：spirit / save / avatar / cg / entry / regex / script）。
-import { avatarKey, checkSpiritName, checkTargetGuard, workHashInput, isCoreTarget } from '../../shared/parts.js';
+// 所有作品共用同一套导入、冲突、暂停和还原路径，媒体不进全局变量。
+import { normalizePart, stableStringify, avatarKey, checkSpiritName, checkTargetGuard, workHashInput, isCoreTarget, KIND_OPS, compileStoryEntry, partImageHashes } from '../../shared/parts.js';
+import { analyzeCode } from '../../shared/codeflags.js';
+import { checkWorkId, incomingPart, protectTarget, storeParts, installedParts, forgetParts, bundleIdentity } from './bundle.js';
+import { collectMedia } from './media.js';
 import { applyRuntimeMediaHooks, persistDualImage } from './media.js';
 import { checkSaveCapacity, removeSavesByWork, upsertSaveSlot } from './saves.js';
 import { removeLibrarySpiritsByWork, upsertLibrarySpirit } from './spirits.js';
@@ -14,6 +17,7 @@ function fnvHash(str) {
   return (h >>> 0).toString(16);
 }
 
+const settingsSig = node => fnvHash(stableStringify(node?.data || {}));
 const localPartSig = (kind, data) => fnvHash(workHashInput(kind, data));
 
 const partName = (kind, node) => kind === 'regex' ? node.script_name : node.name;
@@ -23,9 +27,10 @@ const partKey = rec => rec.targetKey || rec.id || rec.name;
 function ownersOf(ledger, rec) {
   const owners = [];
   for (const [workId, item] of Object.entries(ledger.installed)) {
+    if (item.paused) continue;
     for (const other of item.records || []) {
       if (other.kind !== rec.kind || other.book !== rec.book) continue;
-      if (partKey(other) === partKey(rec) || (other.id && other.id === rec.id) || (rec.kind !== 'avatar' && other.name && other.name === rec.name)) {
+      if (partKey(other) === partKey(rec) || (other.id && other.id === rec.id) || (rec.kind !== 'avatar' && !(rec.id && other.id) && other.name && other.name === rec.name)) {
         owners.push({ workId, rec: other, legacy: !item.scoped || other.legacyBackup });
       }
     }
@@ -33,7 +38,7 @@ function ownersOf(ledger, rec) {
   return owners.sort((a, b) => ledger.installed[a.workId].installedAt - ledger.installed[b.workId].installedAt);
 }
 
-function applyLayer(kind, current, { op, data }) {
+function applyLayer(kind, current, { op, data, personal }) {
   if (op === 'disable') return current && { ...current, enabled: false };
   const next = { ...current, ...data };
   if (kind === 'entry' && op !== 'add' && typeof current?.enabled === 'boolean') next.enabled = current.enabled;
@@ -42,24 +47,46 @@ function applyLayer(kind, current, { op, data }) {
     // 保留玩家保存的配置，各模组可补充自己的字段。
     if (data.data || current?.data) next.data = { ...data.data, ...current?.data };
   }
+  if (personal?.row) Object.assign(next, personal.row);
+  if (personal?.settings) next.data = {...next.data, ...personal.settings};
   return next;
 }
 
-async function installPart(ledger, backups, workId, p, list, book) {
+// 同一作品只占目标的一层。重复投稿的同名奇遇保留两条，显式覆盖同一目标取最后一项。
+function installSteps(parts) {
+  const seen = new Set(), steps = new Map();
+  for (let p of parts) {
+    if (p.kind === 'story_pack') {
+      const data = compileStoryEntry(p.data), title = data.name;
+      for (let n=2; seen.has(data.name); n++) data.name = title + '（' + n + '）';
+      p = {kind:'entry', op:'add', data};
+    }
+    if (p.kind === 'entry') seen.add(p.data?.name || p.targetKey);
+    const key = p.op === 'add' ? p.data?.id || partName(p.kind, p.data) : p.targetKey;
+    const oneLayer = ['entry','regex','script'].includes(p.kind) || p.kind === 'avatar' && p.op === 'replace';
+    steps.set(oneLayer ? p.kind + ':' + key : steps.size, p);
+  }
+  return steps.values();
+}
+
+async function installPart(ledger, backups, workId, p, list, book, installedAt) {
   const { kind, op, data } = p;
   const key = op === 'add' ? (data.id || partName(kind, data)) : p.targetKey;
   const name = op === 'add' ? partName(kind, data) : p.targetAlt || p.targetName || key;
   const owners = ownersOf(ledger, { kind, book, targetKey: key, name, id: data?.id });
   const active = owners.at(-1)?.rec;
-  const idx = list.findIndex(e => (e.id && (e.id === key || e.id === active?.id)) ||
-    partName(kind, e) === key || partName(kind, e) === name || (active && partName(kind, e) === active.name));
+  const idx = list.findIndex(e => e.id && op === 'add' && data.id
+    ? e.id === data.id : (e.id && (e.id === key || e.id === active?.id)) ||
+      partName(kind, e) === key || partName(kind, e) === name || (active && partName(kind, e) === active.name));
   if (idx < 0 && op !== 'add') throw new Error('未找到要修改的部件「' + name + '」，请核对当前卡，或取消勾选这一项。');
   const current = list[idx];
-  const next = applyLayer(kind, current, p);
+  protectTarget(kind, op, current);
+  let next = applyLayer(kind, current, p);
   const rec = {
     kind, book, targetKey: key, id: next.id, name: partName(kind, next),
     op: current && op === 'add' ? 'replace' : op,
-    installedSig: localPartSig(kind, next),
+    installedSig: p.personal?.installedSig || localPartSig(kind, next),
+    ...(kind === 'script' ? { settingsSig:p.personal?.settingsSig || settingsSig(next) } : {}),
   };
   if (current) {
     if (owners.length) {
@@ -72,7 +99,18 @@ async function installPart(ledger, backups, workId, p, list, book) {
     if (owners.length) {
       const top = owners.at(-1);
       const layers = backup.layers || [{ workId: top.workId, op: top.rec.op, data: current }];
-      layers.push({ workId, op, data });
+      const above = layers.findIndex(layer => ledger.installed[layer.workId]?.installedAt > installedAt);
+      const layer = {workId, op, data, ...(p.personal && {personal:p.personal})};
+      if (above < 0) layers.push(layer);
+      else {
+        layers.splice(above, 0, layer);
+        if (top.rec.installedSig && localPartSig(kind, current) !== top.rec.installedSig) next = current;
+        else {
+          next = layers.reduce((row, level) => applyLayer(kind, row, level), backup.original);
+          top.rec.installedSig = localPartSig(kind, next);
+          if (kind === 'script' && top.rec.settingsSig === settingsSig(current)) top.rec.settingsSig = settingsSig(next);
+        }
+      }
       backup.saveLayers(layers);
     } else if (!backup.original) backup.stash(current);
     list[idx] = next;
@@ -80,7 +118,7 @@ async function installPart(ledger, backups, workId, p, list, book) {
   return rec;
 }
 
-async function uninstallPart(ledger, backups, workId, rec, list) {
+async function uninstallPart(ledger, backups, workId, rec, list, edits) {
   const { kind } = rec;
   const owners = ownersOf(ledger, rec);
   const backup = await backups.open({ ...rec, targetKey: partKey(rec) });
@@ -88,6 +126,7 @@ async function uninstallPart(ledger, backups, workId, rec, list) {
   const topId = layers.at(-1)?.workId ?? owners.at(-1)?.workId;
   const top = owners.find(o => o.workId === topId)?.rec || rec;
   const idx = list.findIndex(e => (top.id && e.id === top.id) || partName(kind, e) === top.name || partName(kind, e) === partKey(top));
+  protectTarget(kind, rec.op, list[idx]);
   const remaining = layers.filter(layer => layer.workId !== workId);
   const nextOwner = owners.find(o => o.workId === remaining.at(-1)?.workId);
   if (owners.length > 1 && !nextOwner) return false; // 老版没有覆盖层，不动其他作品仍占用的部件。
@@ -95,7 +134,28 @@ async function uninstallPart(ledger, backups, workId, rec, list) {
   let restored = backup.original;
   for (const layer of remaining) restored = applyLayer(kind, restored, layer);
   const installed = top.installedSig || (top.op === 'disable' && backup.original && localPartSig(kind, backup.original));
-  if (idx >= 0 && kind === 'entry' && installed && localPartSig(kind, list[idx]) !== installed) {
+  const live = list[idx];
+  const changed = live && installed && localPartSig(kind, live) !== installed;
+  if (changed && topId !== workId) {
+    // 撤的是下层，玩家后来改过的上层仍应原位生效。
+    backup.saveLayers(remaining);
+    return false;
+  }
+  if (edits && live && topId === workId && rec.op !== 'disable') {
+    const personal = {installedSig:installed};
+    if (changed) {
+      personal.row = normalizePart(kind, live);
+      if (kind === 'script') delete personal.row.data;
+    }
+    if (kind === 'script' && live.data && settingsSig(live) !== rec.settingsSig) {
+      personal.settingsSig = rec.settingsSig;
+      // 不把来自下层的默认设置带到下一次启用，更不把本机设置送入作品导出清单。
+      personal.settings = Object.fromEntries(Object.entries(live.data).filter(([k,v]) =>
+        JSON.stringify(v) !== JSON.stringify(restored?.data?.[k])));
+    }
+    if (personal.row || Object.keys(personal.settings || {}).length) edits.set(rec,personal);
+  }
+  if (changed && kind === 'entry' && !edits) {
     const archive = { ...list[idx], enabled: false, name: '【卸载留档】' + list[idx].name };
     if (restored) delete archive.uid;
     list.push(archive);
@@ -106,9 +166,33 @@ async function uninstallPart(ledger, backups, workId, rec, list) {
   if (nextOwner && restored) {
     nextOwner.rec.name = partName(kind, restored);
     nextOwner.rec.installedSig = localPartSig(kind, restored);
+    if (kind === 'script' && nextOwner.rec.settingsSig === settingsSig(live)) nextOwner.rec.settingsSig = settingsSig(restored);
   } else backup.remove();
   backup.saveLayers(remaining);
   return true;
+}
+
+const mediaTypes = new Set(['standee','scene','audio','phone_preset','sticker','theme']);
+
+function mediaTarget(kind, d) {
+  if (kind === 'standee') return JSON.stringify([d.character, d.mode, d.outfit, ...(d.mode === 'cutin' ? d.triggers : [])]);
+  if (kind === 'scene') return d.locationId || d.name;
+  if (kind === 'audio') return d.kind + ':' + d.id;
+  return d.id || d.name;
+}
+
+// 原网页、离线文件和本地试装都从这里进入，按勾选范围提取依赖。
+export async function planForBundle(host, bundle, selectedOrds, trial = false) {
+  if (!Array.isArray(bundle?.parts)) throw new Error('请选用带部件清单的工坊作品包。');
+  const work = bundleIdentity(bundle.work || {title:bundle.title}, trial);
+  const chosen = Array.isArray(selectedOrds) ? new Set(selectedOrds.map(Number)) : null;
+  const parts = bundle.parts.flatMap((part, i) => {
+    const ord = Number.isSafeInteger(part?.ord) ? part.ord : i;
+    return chosen && !chosen.has(ord) ? [] : [incomingPart(part, i)];
+  });
+  const plan = buildImportPlan(host, {work, parts});
+  Object.assign(plan, await collectMedia(host, plan.parts, bundle), { local:trial || work.id.startsWith('local:') });
+  return plan;
 }
 
 /** 预检导入包：检查保护槽位、统计变更、识别可执行脚本或核心规则触碰，决定是否需要高优确认框 */
@@ -116,8 +200,13 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
   if (!bundle?.work?.id || !Array.isArray(bundle.parts)) {
     throw new Error('作品数据包格式不完整');
   }
+  checkWorkId(bundle.work.id);
   const chosenSet = Array.isArray(selectedOrds) ? new Set(selectedOrds.map(Number)) : null;
-  const parts = bundle.parts.filter(p => !chosenSet || chosenSet.has(Number(p.ord)));
+  const parts = bundle.parts.filter((p,i) => !chosenSet || chosenSet.has(Number(p.ord ?? i))).map((p, i) => {
+    if (!Object.hasOwn(KIND_OPS, p.kind) || !KIND_OPS[p.kind].includes(p.op || 'add')) throw new Error('未知部件或操作。');
+    if (mediaTypes.has(p.kind) || p.kind === 'story_pack') return incomingPart(p, i);
+    return {ord:i, op:'add', ...p};
+  });
   if (!parts.length) {
     throw new Error('未选择任何可导入部件');
   }
@@ -129,12 +218,19 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
 
   for (const p of parts) {
     if (p.kind === 'spirit') checkSpiritName(p.data?.name);
+    protectTarget(p.kind, p.op, p.data);
+    for (const key of [p.targetKey, p.targetName, p.targetAlt]) {
+      if (key) checkTargetGuard(p.kind, p.op, key, p.data?.name);
+    }
     const checkKey = p.targetKey || (p.kind === 'entry' ? p.data?.name : p.kind === 'script' ? p.data?.id : p.data?.script_name);
     checkTargetGuard(p.kind, p.op, checkKey, p.data?.name);
-    if (p.codeFlag === 'code' || p.kind === 'script') hasCode = true;
-    if (p.codeFlag === 'remote') hasRemote = true;
-    for (const u of p.remoteUrls || []) remoteUrls.add(u);
-    if (p.core || isCoreTarget(p.kind, p.op, p.targetKey || '', p.targetName || '')) {
+    const scan = p.kind === 'story_pack' ? analyzeCode('entry', compileStoryEntry(p.data)) : analyzeCode(p.kind, p.data);
+    if (scan.flag === 'code' || p.kind === 'script' || p.codeFlag === 'code') hasCode = true;
+    if (scan.flag === 'remote' || p.codeFlag === 'remote') hasRemote = true;
+    for (const u of scan.urls || []) {
+      try { remoteUrls.add(new URL(u).hostname); } catch {}
+    }
+    if (p.core || isCoreTarget(p.kind, 'replace', checkKey, p.targetName || p.data?.name || p.data?.script_name)) {
       touchesCore = true;
     }
   }
@@ -142,9 +238,15 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
   const ledger = loadLedger(host);
   const conflicts = [];
   for (const [otherId, inst] of Object.entries(ledger.installed || {})) {
-    if (otherId === bundle.work.id) continue;
+    if (otherId === bundle.work.id || inst.paused) continue;
     for (const rec of inst.records || []) {
-      if (rec.op !== 'add' && parts.some(p => p.kind === rec.kind && p.targetKey && p.targetKey === rec.targetKey)) {
+      if (parts.some(p => {
+        if (p.kind === 'story_pack') return rec.kind === 'entry' && rec.name === '[奇遇] ' + p.data.title;
+        if (p.kind !== rec.kind) return false;
+        if (mediaTypes.has(p.kind)) return rec.targetKey === mediaTarget(p.kind, p.data);
+        const key = p.targetKey || p.data?.id || p.data?.script_name || p.data?.name;
+        return key && (rec.targetKey === key || rec.id === key || rec.name === key);
+      })) {
         conflicts.push(`与已装作品「${inst.title}」共同修改了「${rec.name}」`);
       }
     }
@@ -155,6 +257,7 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
     work: bundle.work,
     parts,
     images: bundle.images || {},
+    audio: bundle.audio || {},
     hasCode,
     hasRemote,
     touchesCore,
@@ -167,7 +270,8 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
 // 部件顺序在新版本中可能改变。按原勾选的类型、操作和目标匹配，不把同序号新脚本当成旧条目。
 function selectionKey(p) {
   const d = p.data || {};
-  const key = p.targetKey || (p.kind === 'avatar' ? avatarKey(d.roleName, d.variant)
+  const key = mediaTypes.has(p.kind) ? mediaTarget(p.kind, d) : p.kind === 'story_pack' ? d.title :
+    p.targetKey || (p.kind === 'avatar' ? avatarKey(d.roleName, d.variant)
     : d.id || d.script_name || d.name || p.name);
   return JSON.stringify([p.kind, p.op, key]);
 }
@@ -254,35 +358,31 @@ async function changeWork(host, action) {
 export async function executeImportPlan(host, plan) {
   return changeWork(host, working => installWork(working, plan));
 }
-async function installWork(host, plan) {
+async function installWork(host, plan, resume) {
   const { work, parts, images } = plan;
   checkSaveCapacity(host, work.id, parts.filter(p => p.kind === 'save').map(p => p.data?.name || work.title));
   const books = await host.getCharBookNames();
-  if (!books.primary && work.wbMode !== 'separate' && parts.some(p => p.kind === 'entry')) {
+  if (!books.primary && work.wbMode !== 'separate' && parts.some(p => p.kind === 'entry' || p.kind === 'story_pack')) {
     throw new Error('当前角色没有绑定主世界书，请先绑定后再导入合并型作品。');
   }
   const ledger = await loadCurrentLedger(host, books.primary);
   const pending = {};
-  if (ledger.installed[work.id]) await uninstallWork(host, work.id, { silent: true, pending });
+  if (Object.hasOwn(ledger.installed, work.id) && !resume) await uninstallWork(host, work.id, { silent: true, pending });
   const freshLedger = await loadCurrentLedger(host, books.primary);
   const backups = modBackups(host, freshLedger);
 
   // 只缓存所选部件实际使用的图片。同图多角色只上传一次。
-  const hashes = new Set();
-  for (const { kind, data } of parts) {
-    if (kind === 'avatar' || kind === 'cg') hashes.add(data.image);
-    if (kind === 'spirit') hashes.add(data.avatar);
-    if (kind === 'save') {
-      for (const sp of data.draft?.customSpirits || []) hashes.add(sp.avatar);
-    }
-  }
+  const hashes = new Set(parts.flatMap(({ kind, data }) => partImageHashes(kind, data)));
   const uploadedPaths = {};
-  for (const [hash, b64] of Object.entries(images || {})) {
-    if (hashes.has(hash) || hashes.has('avatar:' + hash)) {
-      uploadedPaths[hash] = await persistDualImage(host, hash, b64);
-    }
+  for (const hash of hashes) {
+    if (images?.[hash]) uploadedPaths[hash] = await persistDualImage(host, hash, images[hash]);
+  }
+  const sounds = new Map(parts.filter(p => p.kind === 'audio' && p.data.hash).map(p => [p.data.hash,p.data.ext]));
+  for (const [hash, ext] of sounds) {
+    if (plan.audio?.[hash]) await host.uploadUserAudio(hash, ext, plan.audio[hash]);
   }
 
+  const installedAt = resume?.installedAt ?? Math.max(Date.now(), ...Object.values(freshLedger.installed).map(x=>(x.installedAt || 0) + 1));
   const records = [];
   const targetBook =
     work.wbMode === 'separate'
@@ -305,7 +405,15 @@ async function installWork(host, plan) {
     return scriptList;
   };
 
-  for (const p of parts) {
+  const local = resume?.hasEdits && await backups.open({kind:'paused',targetKey:work.id});
+  if (local && !local.original) throw new Error('暂停时的手改备份暂时读不到，请检查工坊备份书。');
+  for (let p of installSteps(parts)) {
+    const personal = local?.original?.[records.length];
+    if (personal) p = {...p, personal};
+    if (mediaTypes.has(p.kind)) {
+      records.push({ kind:p.kind, op:p.op, targetKey:mediaTarget(p.kind, p.data), name:p.name });
+      continue;
+    }
     if (p.kind === 'spirit') {
       const avHash = String(p.data?.avatar || '').replace(/^avatar:/, '');
       const isCustomHash = /^[0-9a-f]{64}$/i.test(avHash);
@@ -356,7 +464,8 @@ async function installWork(host, plan) {
         if (ownersOf(freshLedger, rec).some(o => o.legacy)) rec.legacyBackup = true;
         const backup = await backups.open(rec);
         if (!backup.original) backup.stash({ prev });
-        freshLedger.avatars.replacedDefaults[targetKey] = diskPath;
+        const top = ownersOf(freshLedger, rec).at(-1);
+        if (!top || freshLedger.installed[top.workId].installedAt <= installedAt) freshLedger.avatars.replacedDefaults[targetKey] = diskPath;
         records.push(rec);
       } else {
         records.push({ kind: 'avatar', op: 'add', name: p.name, hash: d.image });
@@ -389,18 +498,20 @@ async function installWork(host, plan) {
       const separate = work.wbMode === 'separate' && book !== books.primary;
       const list = booksToSave.get(book) || [...await host.ensureWorldbook(book, { create: separate })];
       if (!separate && !list.length) throw new Error('主世界书为空，请先完成导入或恢复原书。');
-      const rec = await installPart(freshLedger, backups, work.id, p, list, book);
+      const rec = await installPart(freshLedger, backups, work.id, p, list, book, installedAt);
       records.push(rec);
       booksToSave.set(book, list);
     } else if (p.kind === 'regex' || p.kind === 'script') {
       const list = p.kind === 'regex' ? await ensureRegexLoaded() : await ensureScriptLoaded();
-      const rec = await installPart(freshLedger, backups, work.id, p, list);
+      const rec = await installPart(freshLedger, backups, work.id, p, list, undefined, installedAt);
       records.push(rec);
       if (p.kind === 'regex') regexDirty = true;
       else scriptDirty = true;
     }
   }
 
+  if (local) local.remove();
+  const manifest = resume?.parts || await storeParts(backups, work.id, parts);
   await backups.save();
   for (const [book, list] of booksToSave) await host.saveWorldbook(book, list);
   if (work.wbMode === 'separate' && booksToSave.has(targetBook)) await host.bindAdditionalBook(targetBook);
@@ -414,28 +525,69 @@ async function installWork(host, plan) {
     version: work.version,
     wbMode: work.wbMode || 'merge',
     bookName: work.wbMode === 'separate' ? targetBook : null,
-    installedAt: Date.now(),
+    installedAt,
+    local: Boolean(plan.local),
+    parts: manifest,
     selectedParts: parts.map(selectionKey),
     records,
   };
 
+  if (resume) {
+    const byLayer = (a, b) => (freshLedger.installed[a.workId]?.installedAt || 0) - (freshLedger.installed[b.workId]?.installedAt || 0);
+    freshLedger.avatars.extras.sort(byLayer);
+    freshLedger.cgs.sort(byLayer);
+  }
   await saveLedger(host, freshLedger);
   applyRuntimeMediaHooks(host, freshLedger);
   host.notifyCardChanged({ scope: 'import', workId: work.id });
   // 该调用可能直接重载当前脚本，台账和备份必须已经保存。
   if (scriptDirty) await host.saveCharScripts(scriptList);
-  return { ok: true, count: records.length };
+  return { ok: true, count: records.length, workId: work.id };
+}
+
+export async function setWorkPaused(host, workId, paused) {
+  return changeWork(host, async working => {
+    const ledger = await loadCurrentLedger(working);
+    const item = ledger.installed[checkWorkId(workId)];
+    if (!item) throw new Error('这件作品已在其他页面卸载。');
+    if (Boolean(item.paused) === paused) return {ok:true, paused};
+    if (paused) return uninstallWork(working, workId, { pause:true });
+    const parts = await installedParts(working, ledger, item);
+    const work = bundleIdentity({ ...item, id:workId });
+    const plan = buildImportPlan(working, {work, parts});
+    await installWork(working, {...plan,local:item.local}, item);
+    return {ok:true, paused:false};
+  });
 }
 
 /** 安全卸载：还原替换/停用项；若玩家导入后自行改动过某条目，自动转为停用的【卸载留档】绝不误删心血 */
 export async function executeUninstallWork(host, workId, options) {
   return changeWork(host, working => uninstallWork(working, workId, options));
 }
-async function uninstallWork(host, workId, { silent = false, pending } = {}) {
+async function uninstallWork(host, workId, { silent = false, pending, pause = false } = {}) {
   const ledger = await loadCurrentLedger(host);
   const backups = modBackups(host, ledger);
-  const inst = ledger.installed?.[workId];
+  const inst = ledger.installed?.[checkWorkId(workId)];
   if (!inst) return { ok: true, skipped: true };
+  if (pause && !inst.parts) {
+    inst.workId = workId;
+    inst.parts = await storeParts(backups, workId, await installedParts(host, ledger, inst, backups));
+  }
+  if (!pause) await forgetParts(backups, inst);
+  if (inst.paused) {
+    if (inst.hasEdits) {
+      const local = await backups.open({kind:'paused',targetKey:workId});
+      // 彻底卸载时只留一份确有改动的停用备份，不把它重新挂回角色卡。
+      const kept = await backups.open({kind:'手改留档',targetKey:workId});
+      if (local.original) kept.stash(local.original);
+      local.remove();
+    }
+    delete ledger.installed[workId];
+    await backups.save();
+    await saveLedger(host, ledger);
+    if (!silent) host.notifyCardChanged({scope:'uninstall', workId});
+    return {ok:true};
+  }
 
   if (!otherBookHasWork(host, ledger.bookName, workId)) {
     await removeLibrarySpiritsByWork(host, workId);
@@ -457,6 +609,7 @@ async function uninstallWork(host, workId, { silent = false, pending } = {}) {
   let scriptList = null;
   let scriptDirty = false;
 
+  const edits = pause ? new Map() : null;
   for (const rec of inst.records || []) {
     if (rec.kind === 'avatar' && rec.op === 'replace') {
       const remaining = ownersOf(ledger, rec).filter(o => o.workId !== workId);
@@ -470,13 +623,13 @@ async function uninstallWork(host, workId, { silent = false, pending } = {}) {
     } else if (rec.kind === 'entry' && rec.book) {
       if (rec.book !== ledger.bookName && rec.book !== inst.bookName && ledger.bookName) continue;
       const list = await loadBookCached(rec.book);
-      if (await uninstallPart(ledger, backups, workId, rec, list)) dirtyBooks.add(rec.book);
+      if (await uninstallPart(ledger, backups, workId, rec, list, edits)) dirtyBooks.add(rec.book);
     } else if (rec.kind === 'regex') {
       if (!regexList) regexList = [...await host.getCharRegexes()];
-      if (await uninstallPart(ledger, backups, workId, rec, regexList)) regexDirty = true;
+      if (await uninstallPart(ledger, backups, workId, rec, regexList, edits)) regexDirty = true;
     } else if (rec.kind === 'script') {
       if (!scriptList) scriptList = [...await host.getCharScripts()];
-      if (await uninstallPart(ledger, backups, workId, rec, scriptList)) scriptDirty = true;
+      if (await uninstallPart(ledger, backups, workId, rec, scriptList, edits)) scriptDirty = true;
     }
   }
 
@@ -484,19 +637,25 @@ async function uninstallWork(host, workId, { silent = false, pending } = {}) {
     await host.saveWorldbook(bName, bookCache.get(bName));
   }
   if (inst.wbMode === 'separate' && inst.bookName &&
-      !Object.values(ledger.installed).some(other => other !== inst && other.bookName === inst.bookName)) {
+      !Object.values(ledger.installed).some(other => other !== inst && !other.paused && other.bookName === inst.bookName)) {
     await host.unbindAdditionalBook(inst.bookName);
   }
   if (regexDirty && regexList) await host.saveCharRegexes(regexList);
+  if (edits?.size) {
+    const local = await backups.open({kind:'paused',targetKey:workId});
+    local.stash(Object.fromEntries([...edits].map(([rec,data])=>[inst.records.indexOf(rec),data])));
+    inst.hasEdits = true;
+  }
   await backups.save();
 
-  delete ledger.installed[workId];
+  if (pause) inst.paused = true;
+  else delete ledger.installed[workId];
   await saveLedger(host, ledger);
   applyRuntimeMediaHooks(host, ledger);
-  if (!silent) host.notifyCardChanged({ scope: 'uninstall', workId });
+  if (!silent) host.notifyCardChanged({ scope: pause ? 'pause' : 'uninstall', workId });
   if (scriptDirty) {
     if (pending) pending.scripts = scriptList; // 同作品升级，合并到安装的最后一次写入。
     else await host.saveCharScripts(scriptList);
   }
-  return { ok: true };
+  return { ok: true, ...(pause ? { paused: true } : {}) };
 }

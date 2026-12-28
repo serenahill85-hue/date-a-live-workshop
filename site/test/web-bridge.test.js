@@ -96,3 +96,24 @@ test('自定义协议继续只接收直接父窗口的回执', async t => {
   emit(parent, 'null', response(request, 'tauri'));
   assert.equal(await pending, 'tauri');
 });
+
+test('返回只认父窗口及其来源匹配的直属脚本，原生壳的空来源仍限父窗口', async t => {
+  let closed = 0;
+  const original = globalThis.document;
+  globalThis.document = { querySelector: () => ({ requestClose() { closed++; } }) };
+  t.after(() => { globalThis.document = original; });
+  const message = { ns: 'dal-workshop', dir: 'back' };
+  const web = await loadBridge(t);
+  const script = { parent:web.parent };
+  web.emit(script, 'https://other.example', message);
+  web.emit({parent:script}, tavernOrigin, message);
+  assert.equal(closed, 0);
+  web.emit(script, tavernOrigin, message);
+  web.emit(web.parent, tavernOrigin, message);
+  assert.equal(closed, 2);
+  const native = await loadBridge(t, 'tauri://localhost');
+  native.emit({parent:native.parent}, 'null', message);
+  assert.equal(closed, 2);
+  native.emit(native.parent, 'null', message);
+  assert.equal(closed, 3);
+});

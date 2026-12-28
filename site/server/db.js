@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { resolveWorkSections } from '../shared/parts.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -26,6 +27,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_used_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS user_passcodes (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  hint TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL,
+  digest TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS login_handoffs (
   id TEXT PRIMARY KEY,
@@ -184,13 +192,34 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
-  try {
-    db.exec('ALTER TABLE originals ADD COLUMN ota_json TEXT');
-  } catch {
-    // 已有该列时安全忽略
-  }
+  // 新库与升级库走同一路径，只给老账号和作品补充缺失字段，不重建用户或会话。
+  const addColumn = (table, field, type) => {
+    if (db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === field)) return false;
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${field} ${type}`);
+    return true;
+  };
+  tx(db, () => {
+    addColumn('originals', 'ota_json', 'TEXT');
+    addColumn('users', 'custom_name', 'INTEGER NOT NULL DEFAULT 0');
+    addColumn('login_handoffs', 'bind_provider_hash', 'TEXT');
+    addColumn('works', 'tags', "TEXT NOT NULL DEFAULT '[]'");
+    addColumn('works', 'featured_at', 'INTEGER');
+    if (addColumn('works', 'rating', "TEXT NOT NULL DEFAULT 'safe'")) {
+      // 旧作品的预览只有前六件，分级必须看整个当前版本。
+      const update = db.prepare('UPDATE works SET section = ?, sections = ?, rating = ? WHERE id = ?');
+      const read = db.prepare(`SELECT kind, json_extract(data, '$.rating') AS rating
+        FROM parts WHERE version_id = ? AND kind = 'cg'`);
+      for (const row of db.prepare('SELECT id, kinds, current_version_id FROM works').all()) {
+        const { section, sections } = resolveWorkSections(row.kinds.split(',').map(kind => ({ kind })));
+        const ratings = read.all(row.current_version_id).map(p => p.rating);
+        update.run(section, sections.join(','), highestRating(ratings), row.id);
+      }
+    }
+  });
   return db;
 }
+
+export const highestRating = ratings => ratings.includes('nsfw') ? 'nsfw' : ratings.includes('ecchi') ? 'ecchi' : 'safe';
 
 export function tx(db, fn) {
   db.exec('BEGIN IMMEDIATE');

@@ -1,6 +1,7 @@
 import { WORKSHOP_SCHEMA, buildAiPrompt } from '../shared/ai-protocol.js';
 import { BUILTIN_SPIRITS } from '../shared/card-catalog.js';
 import { analyzeCode } from '../shared/codeflags.js';
+import { MAX_AUDIO_BYTES } from '../shared/audio.js';
 import {
   KINDS,
   KIND_OPS,
@@ -9,17 +10,20 @@ import {
   WB_CATEGORIES,
   categorizeEntry,
   checkTargetGuard,
+  formatRegexDiff,
   isCoreTarget,
   normalizePart,
   oneLine,
   partBrief,
+  partImageHashes,
   partName,
   resolveAutoCover,
   resolveWorkSections,
 } from '../shared/parts.js';
-import { publicUser, userAvatarUrl } from './auth.js';
+import { publicUser, userAvatarUrl, requireCreator as requireUser } from './auth.js';
+import { audioSize, readAudio, storeAudio } from './audio.js';
 import { compareParsedUpload } from './compare.js';
-import { audit, defaultUploadMb, effectiveUploadMb, tx } from './db.js';
+import { audit, effectiveUploadMb, highestRating, tx } from './db.js';
 import { parseUpload } from './formats.js';
 import { HASH64, hasImage, readImage, storeUploadedImage } from './images.js';
 import {
@@ -34,25 +38,27 @@ import {
 } from './original.js';
 import { cleanLine, fail, hmac, now, randomId } from './util.js';
 
-function requireUser(ctx) {
-  if (!ctx.session?.user) fail(401, 'unauthorized', '请先登录 Discord 账号');
-  if (ctx.session.user.banned_at) fail(403, 'banned', '该账号已被限制发布与互动');
-  return ctx.session.user;
-}
-
 function highestCodeFlag(flags) {
   if (flags.includes('remote')) return 'remote';
   if (flags.includes('code')) return 'code';
   return 'none';
 }
 
-function validateAndNormalizeSubmittedParts(db, config, rawParts, index) {
+function normalizeTags(value) {
+  const tags = Array.isArray(value) ? value : String(value || '').split(/[,，、\n]/);
+  return [...new Set(tags.map(v => oneLine(v, 24).replace(/^#+/, '').trim()).filter(Boolean))].slice(0, 20);
+}
+
+function validateAndNormalizeSubmittedParts(config, body, index, maxBytes) {
+  const rawParts = body?.parts;
   if (!Array.isArray(rawParts) || !rawParts.length) fail(400, 'empty-parts', '请至少包含一个部件');
   if (rawParts.length > 600) fail(400, 'too-many-parts', '单个作品最多包含 600 个部件');
 
   let avatarCount = 0;
   let cgCount = 0;
   const out = [];
+  const audioHashes = new Set();
+  let totalAudio = 0;
 
   rawParts.forEach((raw, i) => {
     if (!raw || typeof raw !== 'object') fail(400, 'bad-part', `第 ${i + 1} 个部件格式无效`);
@@ -67,7 +73,7 @@ function validateAndNormalizeSubmittedParts(db, config, rawParts, index) {
     let targetRow = null;
     if (op !== 'add') {
       const targetKey = oneLine(raw.target_key ?? raw.targetKey, 200);
-      const targetAlt = raw.target_alt != null ? oneLine(raw.target_alt, 200) : null;
+      const targetAlt = oneLine(raw.target_alt ?? raw.targetAlt, 200);
       if (!targetKey) fail(400, 'missing-target', `第 ${i + 1} 项「${op}」缺少指向的原版目标`);
       targetRow =
         index?.byKey.get(`${kind}:${targetKey}`) ??
@@ -79,13 +85,15 @@ function validateAndNormalizeSubmittedParts(db, config, rawParts, index) {
     let data = null;
     if (op !== 'disable') {
       data = normalizePart(kind, raw.data, i);
-      // 校验引用的图片文件已在服务器存在
-      if ((kind === 'avatar' || kind === 'cg') && !hasImage(config.dataDir, data.image)) {
+      if (partImageHashes(kind, data).some(hash => !hasImage(config.dataDir, hash))) {
         fail(400, 'missing-image', `部件「${partName(kind, data)}」引用的图片尚未上传`);
       }
-      if (kind === 'spirit' && HASH64.test(data.avatar) && !hasImage(config.dataDir, data.avatar)) {
-        fail(400, 'missing-image', `角色「${data.name}」引用的头像文件尚未上传`);
+      if (kind === 'audio' && data.hash) {
+        const bytes = audioSize(config.dataDir, data);
+        if (!audioHashes.has(data.hash)) totalAudio += bytes;
+        audioHashes.add(data.hash);
       }
+      if (kind === 'script') checkTargetGuard(kind, op, data.id, data.name);
     }
 
     const checkKey = targetRow ? targetRow.key : kind === 'entry' ? data?.name : kind === 'script' ? data?.id : data?.script_name;
@@ -115,6 +123,9 @@ function validateAndNormalizeSubmittedParts(db, config, rawParts, index) {
     });
   });
 
+  if (totalAudio && totalAudio + Buffer.byteLength(JSON.stringify(body)) > maxBytes) {
+    fail(413, 'upload-limit', '作品内容与音频合计超过本次上传额度');
+  }
   return out;
 }
 
@@ -127,6 +138,9 @@ function summarizeWorkRow(w, author) {
     category: w.category,
     title: w.title,
     summary: w.summary,
+    tags: JSON.parse(w.tags || '[]'),
+    featured: w.featured_at != null,
+    rating: w.rating || 'safe',
     cover,
     wbMode: w.wb_mode,
     bookName: w.book_name,
@@ -171,6 +185,7 @@ export function workRoutes(router, { db, config, limiter }) {
     prompts: {
       spirit: buildAiPrompt('spirit'),
       worldbook: buildAiPrompt('worldbook'),
+      story_pack: buildAiPrompt('story_pack'),
     },
   }));
 
@@ -182,6 +197,15 @@ export function workRoutes(router, { db, config, limiter }) {
     ctx.headers['Access-Control-Allow-Origin'] = '*';
     ctx.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
     return ctx.binary(buf, 'image/webp');
+  });
+
+  router.get('/api/audio/:file', async ctx => {
+    const pair = /^([0-9a-f]{64})\.(mp3|ogg|opus)$/.exec(ctx.params.file);
+    if (!pair) fail(404, 'bad-audio-path', '音频不存在');
+    const { bytes, mime } = await readAudio(config.dataDir, pair[1], pair[2]);
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
+    ctx.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+    return ctx.binary(bytes, mime);
   });
 
   router.get('/api/stats', () => {
@@ -228,6 +252,8 @@ export function workRoutes(router, { db, config, limiter }) {
         kind: r.kind,
         key: r.key,
         altKey: r.alt_key,
+        hash: r.hash,
+        imageHash: r.kind === 'avatar' ? r.data?.image : undefined,
         name: r.name,
         category: r.category,
         enabled: r.enabled,
@@ -254,7 +280,11 @@ export function workRoutes(router, { db, config, limiter }) {
     ctx.noStore = true;
     const body = await ctx.json(262_144);
     const cardVer = String(body?.cardVer || ctx.query.get('cardVer') || '').slice(0, 60);
-    return checkOriginalOta(db, config.cardId, { cardVer, hashes: body?.hashes || null });
+    const check = checkOriginalOta(db, config.cardId, { cardVer, hashes: body?.hashes || null });
+    if (body?.preview === true && !check.blockedReason && (check.hasUpdate || check.driftCounts?.userModifiedEntries > 0)) {
+      check.previewEntries = buildOriginalOtaDelta(db, config.cardId, { ...body.hashes, cardVer })?.entries || [];
+    }
+    return check;
   });
 
   // 拉取官方主卡完整 OTA 热更包（无哈希对照时的只读回退）
@@ -285,18 +315,35 @@ export function workRoutes(router, { db, config, limiter }) {
   });
 
   // 免登录公开列表（支持 1~2 字短中文名如“狂三”“澪”精准搜索 + 3 字以上 FTS5 trigram 搜索）
-  router.get('/api/works', ctx => {
+  function listWorks(ctx, authorId = ctx.query.get('author')) {
     const section = SECTION_ORDER.includes(ctx.query.get('section')) ? ctx.query.get('section') : '';
+    const legacyKind = ['regex', 'script'].includes(ctx.query.get('section')) ? ctx.query.get('section') : '';
+    const kind = KINDS.includes(ctx.query.get('kind')) ? ctx.query.get('kind') : legacyKind;
+    const tag = oneLine(ctx.query.get('tag'), 24);
     const category = WB_CATEGORIES.includes(ctx.query.get('category')) ? ctx.query.get('category') : '';
     const code = ['none', 'code', 'remote'].includes(ctx.query.get('code')) ? ctx.query.get('code') : '';
-    const sort = ['updated', 'new', 'likes', 'downloads'].includes(ctx.query.get('sort')) ? ctx.query.get('sort') : 'updated';
+    const sort = ['updated', 'new', 'likes', 'downloads'].includes(ctx.query.get('sort')) ? ctx.query.get('sort') : 'featured';
     const q = (ctx.query.get('q') ?? '').trim().slice(0, 80);
-    const page = Math.max(1, Math.min(200, Number(ctx.query.get('page')) || 1));
+    const page = Math.max(1, Math.min(200, Math.trunc(Number(ctx.query.get('page'))) || 1));
     const size = 24;
 
     const conds = ["w.card_id = ?", "w.status = 'published'"];
     const args = [config.cardId];
 
+    if (authorId) {
+      conds.push('w.author_id = ?');
+      args.push(authorId);
+    }
+    if (ctx.query.get('hideIntimate') === '1') conds.push("w.rating = 'safe'");
+    if (ctx.query.get('featured') === '1') conds.push('w.featured_at IS NOT NULL');
+    if (tag) {
+      conds.push('EXISTS (SELECT 1 FROM json_each(w.tags) WHERE value = ?)');
+      args.push(tag);
+    }
+    if (kind) {
+      conds.push("instr(',' || w.kinds || ',', ?) > 0");
+      args.push(`,${kind},`);
+    }
     if (section) {
       conds.push("(',' || w.sections || ',') LIKE ?");
       args.push(`%,${section},%`);
@@ -321,6 +368,7 @@ export function workRoutes(router, { db, config, limiter }) {
     }
 
     const orderSql = {
+      featured: 'w.featured_at DESC, w.updated_at DESC, w.id DESC',
       updated: 'w.updated_at DESC, w.published_at DESC',
       new: 'w.published_at DESC, w.id DESC',
       likes: 'w.like_count DESC, w.updated_at DESC',
@@ -345,7 +393,8 @@ export function workRoutes(router, { db, config, limiter }) {
       size,
       items: rows.map(r => summarizeWorkRow(r, { id: r.u_id, name: r.u_name, avatar: r.u_avatar })),
     };
-  });
+  }
+  router.get('/api/works', ctx => listWorks(ctx));
 
   // 免登录公开详情（带原版对照信息，供预览与逐项勾选导入）
   router.get('/api/works/:id', ctx => {
@@ -383,7 +432,8 @@ export function workRoutes(router, { db, config, limiter }) {
         targetAlt: p.target_alt,
         targetName: p.target_name,
         targetState: p.op === 'add' ? null : !target ? 'missing' : target.hash === p.target_hash ? 'ok' : 'changed',
-        originalContent: p.op === 'replace' && target?.kind === 'entry' ? target.data?.content ?? '' : null,
+        originalContent: p.op !== 'replace' ? null : target?.kind === 'entry' ? target.data?.content ?? ''
+          : target?.kind === 'regex' ? formatRegexDiff(target.data) : null,
         data,
         hash: p.hash,
         size: p.size,
@@ -402,6 +452,8 @@ export function workRoutes(router, { db, config, limiter }) {
       ...summarizeWorkRow(w, { id: w.u_id, name: w.u_name, avatar: w.u_avatar }),
       intro: w.intro,
       changelog: ver?.changelog ?? '',
+      versions: db.prepare(`SELECT version_no AS version, created_at AS createdAt, changelog
+        FROM work_versions WHERE work_id = ? ORDER BY version_no DESC`).all(w.id),
       liked,
       canEdit: Boolean(viewer && (viewer.id === w.author_id || viewer.role === 'admin')),
       parts,
@@ -422,16 +474,12 @@ export function workRoutes(router, { db, config, limiter }) {
     const partRows = ver ? db.prepare('SELECT * FROM parts WHERE version_id = ? ORDER BY ord').all(ver.id) : [];
 
     const imageHashes = new Set();
-    const parts = partRows.map(p => {
+    const audioFiles = new Map();
+    const ords = ctx.query.get('ords')?.split(',').map(Number);
+    const parts = partRows.filter(p => !ords || ords.includes(p.ord)).map(p => {
       const data = p.data ? JSON.parse(p.data) : null;
-      if ((p.kind === 'avatar' || p.kind === 'cg') && data?.image) imageHashes.add(data.image);
-      if (p.kind === 'spirit' && HASH64.test(String(data?.avatar || ''))) imageHashes.add(data.avatar);
-      if (p.kind === 'save' && Array.isArray(data?.draft?.customSpirits)) {
-        for (const sp of data.draft.customSpirits) {
-          const av = String(sp?.avatar || '').replace(/^avatar:/, '');
-          if (HASH64.test(av)) imageHashes.add(av);
-        }
-      }
+      for (const image of partImageHashes(p.kind, data)) imageHashes.add(image);
+      if (p.kind === 'audio' && data?.hash) audioFiles.set(data.hash, data.ext);
       return {
         ord: p.ord,
         kind: p.kind,
@@ -452,7 +500,13 @@ export function workRoutes(router, { db, config, limiter }) {
     const images = {};
     for (const h of imageHashes) {
       const buf = await readImage(config.dataDir, h);
-      if (buf) images[h] = buf.toString('base64');
+      if (!buf) fail(409, 'missing-image', '作品引用的图片缺失，请联系作者补传');
+      images[h] = buf.toString('base64');
+    }
+    const audio = {};
+    for (const [hash, ext] of audioFiles) {
+      const { bytes } = await readAudio(config.dataDir, hash, ext);
+      audio[hash] = bytes.toString('base64');
     }
 
     ctx.headers['Access-Control-Allow-Origin'] = '*';
@@ -460,6 +514,9 @@ export function workRoutes(router, { db, config, limiter }) {
       work: {
         id: w.id,
         title: w.title,
+        summary: w.summary,
+        tags: JSON.parse(w.tags || '[]'),
+        rating: w.rating,
         version: w.version_no,
         revision: w.revision,
         wbMode: w.wb_mode,
@@ -468,6 +525,7 @@ export function workRoutes(router, { db, config, limiter }) {
       },
       parts,
       images,
+      audio,
     };
   });
 
@@ -526,22 +584,27 @@ export function workRoutes(router, { db, config, limiter }) {
   router.get('/api/users/:id', ctx => {
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.params.id);
     if (!u) fail(404, 'not-found', '找不到该作者');
-    const works = db
-      .prepare("SELECT * FROM works WHERE author_id = ? AND card_id = ? AND status = 'published' ORDER BY updated_at DESC")
-      .all(u.id, config.cardId)
-      .map(w => summarizeWorkRow(w, u));
-    return { user: publicUser(u), works };
+    const page = listWorks(ctx, u.id);
+    return { user: publicUser(u), works: page.items, ...page };
   });
 
   // 图片上传（头像 / 插画 / 封面）
   router.post('/api/images', async ctx => {
     const u = requireUser(ctx);
     limiter.hit(`img:${u.id}`, 120, 60_000);
-    const kind = ['avatar', 'cg', 'cover'].includes(ctx.query.get('kind')) ? ctx.query.get('kind') : 'avatar';
+    const kind = ['avatar', 'cg', 'cover', 'standee', 'scene', 'sticker', 'theme'].includes(ctx.query.get('kind')) ? ctx.query.get('kind') : 'avatar';
     const limitMb = Math.min(effectiveUploadMb(db, config, u), 10);
     const buf = await ctx.raw(limitMb * 1024 * 1024);
     const saved = await storeUploadedImage(config, buf, kind);
     return { ...saved, url: `/api/images/${saved.hash}.webp` };
+  });
+
+  router.post('/api/audio', async ctx => {
+    const u = requireUser(ctx);
+    limiter.hit(`audio:${u.id}`, 30, 60_000);
+    const ext = (ctx.query.get('ext') || '').replace(/^\./, '').toLowerCase();
+    const limit = Math.min(MAX_AUDIO_BYTES, effectiveUploadMb(db, config, u) * 1024 * 1024);
+    return storeAudio(config.dataDir, await ctx.raw(limit), ext);
   });
 
   // 上传文件智能拆包与原版对照预览（零入库）
@@ -562,154 +625,40 @@ export function workRoutes(router, { db, config, limiter }) {
     }
   });
 
-  // 发布新作品（即传即上）
-  router.post('/api/works', async ctx => {
+  // 新作与更新共用上传校验、分级、配额和版本记录。
+  async function publish(ctx) {
     const u = requireUser(ctx);
-    limiter.hit(`pub:${u.id}`, 15, 60_000);
+    if (!ctx.params.id) limiter.hit(`pub:${u.id}`, 15, 60_000);
     const maxBytes = effectiveUploadMb(db, config, u) * 1024 * 1024;
     const body = await ctx.json(maxBytes);
-
-    const title = cleanLine(body.title, 80);
-    if (!title) fail(400, 'missing-title', '请填写作品标题');
-    const summary = cleanLine(body.summary, 140);
-    const intro = String(body.intro ?? '').trim().slice(0, 12_000);
-    const wbMode = body.wbMode === 'separate' ? 'separate' : 'merge';
-    const bookName = wbMode === 'separate' ? cleanLine(body.bookName || `约战工坊·${title}`, 64) : null;
-
-    let cover = null;
-    if (body.cover) {
-      const c = String(body.cover).trim();
-      if (HASH64.test(c) && hasImage(config.dataDir, c)) cover = `/api/images/${c}.webp`;
-      else if (c.startsWith('/art/') && !c.includes('..')) cover = c;
-      else if (/^\/api\/images\/[0-9a-f]{64}\.webp$/.test(c)) cover = c;
-    }
-
-    const orig = currentOriginal(db, config.cardId);
-    const idx = orig ? originalIndex(db, orig.id) : null;
-    let parts;
-    try {
-      parts = validateAndNormalizeSubmittedParts(db, config, body.parts, idx);
-    } catch (err) {
-      if (err instanceof PartError) fail(400, 'bad-part', err.message);
-      throw err;
-    }
-
-    const { section, sections } = resolveWorkSections(parts);
-    const entryCats = [...new Set(parts.filter(p => p.kind === 'entry').map(p => categorizeEntry(p.name)))];
-    const category = section === 'worldbook' && entryCats.length === 1 ? entryCats[0] : null;
-    const ops = [...new Set(parts.map(p => p.op))].join(',');
-    const kinds = [...new Set(parts.map(p => p.kind))].join(',');
-    const codeFlag = highestCodeFlag(parts.map(p => p.code_flag));
-    const preview = parts.slice(0, 6).map(p => ({ kind: p.kind, op: p.op, name: p.name, brief: p.brief }));
-
-    const workId = randomId(10);
-    const t = now();
-
-    tx(db, () => {
-      db.prepare(
-        `INSERT INTO works (
-           id, card_id, author_id, section, sections, category, title, summary, intro, cover,
-           wb_mode, book_name, status, revision, code_flag, ops, kinds, part_count, preview,
-           version_no, created_at, updated_at, published_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-      ).run(
-        workId,
-        config.cardId,
-        u.id,
-        section,
-        sections.join(','),
-        category,
-        title,
-        summary,
-        intro,
-        cover,
-        wbMode,
-        bookName,
-        codeFlag,
-        ops,
-        kinds,
-        parts.length,
-        JSON.stringify(preview),
-        t,
-        t,
-        t,
-      );
-
-      const { lastInsertRowid } = db
-        .prepare('INSERT INTO work_versions (work_id, version_no, changelog, original_id, created_at) VALUES (?, 1, ?, ?, ?)')
-        .run(workId, cleanLine(body.changelog, 300), orig?.id ?? null, t);
-      const verId = Number(lastInsertRowid);
-      db.prepare('UPDATE works SET current_version_id = ? WHERE id = ?').run(verId, workId);
-
-      const insPart = db.prepare(
-        `INSERT INTO parts (
-           version_id, ord, kind, op, target_key, target_alt, target_name, target_hash,
-           name, data, hash, size, code_flag, remote_urls, brief
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const p of parts) {
-        insPart.run(
-          verId,
-          p.ord,
-          p.kind,
-          p.op,
-          p.target_key,
-          p.target_alt,
-          p.target_name,
-          p.target_hash,
-          p.name,
-          p.jsonData,
-          p.hash,
-          p.size,
-          p.code_flag,
-          p.remote_urls,
-          p.brief ? JSON.stringify(p.brief) : null,
-        );
-      }
-
-      updateFts(db, workId, {
-        title,
-        summary,
-        intro,
-        authorName: u.name,
-        partNames: parts.map(p => p.name).join(' '),
-      });
-      audit(db, u.id, 'work.publish', workId, title);
-    });
-
-    return { id: workId, version: 1, revision: 1 };
-  });
-
-  // 发布新版本（带 revision 乐观锁防并发覆盖）
-  router.post('/api/works/:id/versions', async ctx => {
-    const u = requireUser(ctx);
-    const w = db.prepare('SELECT * FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId);
-    if (!w) fail(404, 'not-found', '找不到该作品');
-    if (w.author_id !== u.id && u.role !== 'admin') fail(403, 'forbidden', '只能更新自己发布的作品');
-
-    const maxBytes = effectiveUploadMb(db, config, u) * 1024 * 1024;
-    const body = await ctx.json(maxBytes);
-    if (body.revision != null && Number(body.revision) !== w.revision) {
+    // 等文件收完再读版本，避免两次上传同时检查到旧 revision。
+    const w = ctx.params.id
+      ? db.prepare('SELECT * FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId)
+      : null;
+    if (ctx.params.id && !w) fail(404, 'not-found', '找不到该作品');
+    if (w && w.author_id !== u.id && u.role !== 'admin') fail(403, 'forbidden', '只能更新自己发布的作品');
+    if (w && body?.revision != null && Number(body.revision) !== w.revision) {
       fail(409, 'package-conflict', '作品已在别处更新，请刷新后再发布新版本');
     }
+    const title = cleanLine(body?.title, 80) || w?.title;
+    if (!title) fail(400, 'missing-title', '请填写作品标题');
 
     const orig = currentOriginal(db, config.cardId);
     const idx = orig ? originalIndex(db, orig.id) : null;
     let parts;
     try {
-      parts = validateAndNormalizeSubmittedParts(db, config, body.parts, idx);
+      parts = validateAndNormalizeSubmittedParts(config, body, idx, maxBytes);
     } catch (err) {
       if (err instanceof PartError) fail(400, 'bad-part', err.message);
       throw err;
     }
 
-    const title = body.title != null ? cleanLine(body.title, 80) || w.title : w.title;
-    const summary = body.summary != null ? cleanLine(body.summary, 140) : w.summary;
-    const intro = body.intro != null ? String(body.intro).trim().slice(0, 12_000) : w.intro;
-    const wbMode = body.wbMode ? (body.wbMode === 'separate' ? 'separate' : 'merge') : w.wb_mode;
-    const bookName = wbMode === 'separate' ? cleanLine(body.bookName || w.book_name || `约战工坊·${title}`, 64) : null;
-
-    let cover = w.cover;
+    const summary = cleanLine(body.summary ?? w?.summary, 140);
+    const intro = String(body.intro ?? w?.intro ?? '').trim().slice(0, 12_000);
+    const wbMode = (body.wbMode || w?.wb_mode) === 'separate' ? 'separate' : 'merge';
+    const bookName = wbMode === 'separate' ? cleanLine(body.bookName || w?.book_name || `约战工坊·${title}`, 64) : null;
+    const tags = body.tags == null ? w?.tags || '[]' : JSON.stringify(normalizeTags(body.tags));
+    let cover = w?.cover || null;
     if (body.cover !== undefined) {
       const c = String(body.cover || '').trim();
       if (!c) cover = null;
@@ -720,20 +669,25 @@ export function workRoutes(router, { db, config, limiter }) {
 
     const { section, sections } = resolveWorkSections(parts);
     const entryCats = [...new Set(parts.filter(p => p.kind === 'entry').map(p => categorizeEntry(p.name)))];
-    const category = section === 'worldbook' && entryCats.length === 1 ? entryCats[0] : null;
+    const category = entryCats.length === 1 ? entryCats[0] : null;
     const ops = [...new Set(parts.map(p => p.op))].join(',');
     const kinds = [...new Set(parts.map(p => p.kind))].join(',');
     const codeFlag = highestCodeFlag(parts.map(p => p.code_flag));
     const preview = parts.slice(0, 6).map(p => ({ kind: p.kind, op: p.op, name: p.name, brief: p.brief }));
 
-    const nextVer = w.version_no + 1;
-    const nextRev = w.revision + 1;
+    const id = w?.id || randomId(10);
+    const version = (w?.version_no || 0) + 1;
+    const revision = (w?.revision || 0) + 1;
     const t = now();
 
     tx(db, () => {
+      if (!w) {
+        db.prepare(`INSERT INTO works (id, card_id, author_id, section, title, created_at, updated_at, published_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, config.cardId, u.id, section, title, t, t, t);
+      }
       const { lastInsertRowid } = db
         .prepare('INSERT INTO work_versions (work_id, version_no, changelog, original_id, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(w.id, nextVer, cleanLine(body.changelog, 300), orig?.id ?? null, t);
+        .run(id, version, cleanLine(body.changelog, 300), orig?.id ?? null, t);
       const verId = Number(lastInsertRowid);
       const insPart = db.prepare(
         `INSERT INTO parts (
@@ -743,21 +697,8 @@ export function workRoutes(router, { db, config, limiter }) {
       );
       for (const p of parts) {
         insPart.run(
-          verId,
-          p.ord,
-          p.kind,
-          p.op,
-          p.target_key,
-          p.target_alt,
-          p.target_name,
-          p.target_hash,
-          p.name,
-          p.jsonData,
-          p.hash,
-          p.size,
-          p.code_flag,
-          p.remote_urls,
-          p.brief ? JSON.stringify(p.brief) : null,
+          verId, p.ord, p.kind, p.op, p.target_key, p.target_alt, p.target_name, p.target_hash,
+          p.name, p.jsonData, p.hash, p.size, p.code_flag, p.remote_urls, p.brief ? JSON.stringify(p.brief) : null,
         );
       }
 
@@ -766,43 +707,23 @@ export function workRoutes(router, { db, config, limiter }) {
            section = ?, sections = ?, category = ?, title = ?, summary = ?, intro = ?, cover = ?,
            wb_mode = ?, book_name = ?, status = 'published', current_version_id = ?,
            revision = ?, version_no = ?, code_flag = ?, ops = ?, kinds = ?, part_count = ?,
-           preview = ?, updated_at = ?
+           preview = ?, updated_at = ?, tags = ?, rating = ?
          WHERE id = ?`,
       ).run(
-        section,
-        sections.join(','),
-        category,
-        title,
-        summary,
-        intro,
-        cover,
-        wbMode,
-        bookName,
-        verId,
-        nextRev,
-        nextVer,
-        codeFlag,
-        ops,
-        kinds,
-        parts.length,
-        JSON.stringify(preview),
-        t,
-        w.id,
+        section, sections.join(','), category, title, summary, intro, cover, wbMode, bookName,
+        verId, revision, version, codeFlag, ops, kinds, parts.length, JSON.stringify(preview), t,
+        tags, highestRating(parts.map(p => p.data?.rating)), id,
       );
 
-      const author = db.prepare('SELECT name FROM users WHERE id = ?').get(w.author_id);
-      updateFts(db, w.id, {
-        title,
-        summary,
-        intro,
-        authorName: author?.name || u.name,
-        partNames: parts.map(p => p.name).join(' '),
-      });
-      audit(db, u.id, 'work.version', w.id, `v${nextVer}`);
+      const author = w ? db.prepare('SELECT name FROM users WHERE id = ?').get(w.author_id) : u;
+      updateFts(db, id, { title, summary, intro, authorName: author.name, partNames: parts.map(p => p.name).join(' ') });
+      audit(db, u.id, w ? 'work.version' : 'work.publish', id, w ? `v${version}` : title);
     });
+    return { id, version, revision };
+  }
 
-    return { id: w.id, version: nextVer, revision: nextRev };
-  });
+  router.post('/api/works', publish);
+  router.post('/api/works/:id/versions', publish);
 
   // 作者撤回作品（移出公开列表，不远删玩家本地数据）
   router.delete('/api/works/:id', ctx => {
@@ -811,7 +732,7 @@ export function workRoutes(router, { db, config, limiter }) {
     if (!w) fail(404, 'not-found', '找不到该作品');
     if (w.author_id !== u.id && u.role !== 'admin') fail(403, 'forbidden', '无权撤回他人作品');
     tx(db, () => {
-      db.prepare("UPDATE works SET status = 'withdrawn', revision = revision + 1, updated_at = ? WHERE id = ?").run(now(), w.id);
+      db.prepare("UPDATE works SET status = 'withdrawn', featured_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?").run(now(), w.id);
       db.prepare('DELETE FROM works_fts WHERE work_id = ?').run(w.id);
       audit(db, u.id, 'work.withdraw', w.id);
     });

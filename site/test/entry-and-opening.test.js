@@ -13,7 +13,8 @@ import { attachHostBridge } from '../entry/src/bridge.js';
 import { checkOfficialOta, fetchOfficialOtaDelta, getOtaStatus, isHostGenerating } from '../entry/src/ota.js';
 import { BACKUP_BOOK_NAME, loadCurrentLedger } from '../entry/src/store.js';
 import { BUILTIN_AVATARS } from '../shared/card-catalog.js';
-import { avatarKey, normalizeSpirit } from '../shared/parts.js';
+import { avatarKey, normalizeEntry, normalizeRegex, normalizeSpirit, workHashInput } from '../shared/parts.js';
+import { extractFromCard } from '../entry/src/extract.js';
 import { upsertLibrarySpirit } from '../entry/src/spirits.js';
 import { createStHost } from '../entry/src/host.js';
 import { startWorkshopEntry } from '../entry/src/main.js';
@@ -642,11 +643,12 @@ test('已导入页热更防死循环与真实状态守卫', () => {
   assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
   assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
   assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
-  assert.ok(indexHtml.includes('/js/main.js?v=205'), 'index.html 应带版本参数破除边缘 JS 缓存');
-  assert.ok(mainSrc.includes('./views/imports.js?v=200'), 'main.js 应同步破除 imports.js 边缘缓存');
-  assert.ok(mainSrc.includes('./views/guide.js?v=205'), '换卡指南应加载当前补丁说明');
+  assert.ok(indexHtml.includes('/js/main.js?v=206'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(mainSrc.includes('./views/imports.js?v=206'), 'main.js 应同步破除 imports.js 边缘缓存');
+  assert.ok(mainSrc.includes('./views/guide.js?v=206'), '换卡指南应加载当前补丁说明');
   const guide = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'guide.js'), 'utf8');
-  assert.match(guide, /P-v2\.0\.5 · 更新与换卡指南/);
+  assert.match(guide, /P-v2\.0\.6 · 更新与换卡指南/);
+  assert.match(guide, /第 2\/2 步[\s\S]*手改冲突[\s\S]*本地试装[\s\S]*重新核对[\s\S]*通行码只显示一次/);
   assert.match(guide, /时间栏不再遮住剧情[\s\S]*故事神谕是可选插件[\s\S]*选段校正[\s\S]*只选约战变量规则/);
   assert.match(guide, /复制本轮更新[\s\S]*通讯·微笑[\s\S]*转场前人物提前消失/);
   assert.match(guide, /260 条.*255 条.*5 条/);
@@ -2071,4 +2073,73 @@ test('纯顺序升级保留原条目及开关，回退只还原写入过的字�
   saved().content = '新手改';
   await rollbackOfficialOta(host);
   assert.deepEqual(saved(), {...prior,content:'新手改',position:{...prior.position,depth:8}});
+});
+
+test('提取使用本书热更后的官方指纹，保留手改和纯顺序变化，回退不遗留新指纹', async () => {
+  const { host, books } = createMockHostEnvironment();
+  const rows = () => books['约会大作战·主书'];
+  const revised = normalizeEntry({...rows()[0], content:'采用官方新版'});
+  const local = normalizeEntry({name:'保留我的文字',content:'本地稿'});
+  rows().push(local);
+  const entries = [revised, {...local,content:'官方稿'}].map(data=>({
+    data, likelyUserModified:true, name:data.name,
+    legacyHash:sha256Hex(workHashInput('entry', data)),
+  }));
+  const regex = normalizeRegex({id:'rx-1',script_name:'章节展示',find_regex:'章节',replace_string:'卷'});
+  const regexes = [{data:regex, hash:sha256Hex(workHashInput('regex',regex))}];
+  await applyOfficialOta(host, {original:{cardVersion:'2.0.6'},entries,regexes}, {overwriteNames:[revised.name]});
+  const drafts = async () => (await extractFromCard(host)).items.map(r=>[r.name,r.op]);
+  assert.deepEqual(await drafts(),[[local.name,'replace']]);
+  rows()[0].position.order++;
+  (await host.getCharRegexes())[0].replace_string = '新卷';
+  assert.deepEqual(await drafts(),[[revised.name,'replace'],[local.name,'replace'],['章节展示','replace']]);
+  await rollbackOfficialOta(host);
+  assert.equal((await loadCurrentLedger(host)).ota?.sourceHashes, undefined);
+});
+
+test('热更按条选择正文和位置，不向检查接口发送手改正文，更新与回退各自保留本地另存', async () => {
+  const {host, books} = createMockHostEnvironment();
+  const primary = '约会大作战·主书';
+  const entries = ['甲','乙','丙'].map((name, i) => ({
+    name, data: { uid: 91+i, name, content: '新版'+name, position:{order:20,depth:2}, strategy: {keys:[name]} },
+    previousPosition: [10,2], likelyUserModified: i < 2, positionOnly: i === 2,
+  }));
+  const before = entries.map(({data}, i) => ({...data, content: i < 2 ? '我的正文'+i : data.content,
+    position: {order: i === 2 ? 30 : 10, depth:2}, enabled: i !== 1}));
+  books[primary].push(...structuredClone(before));
+  host.fetchJson = async (_, req) => {
+    assert.equal(JSON.parse(req.body).preview, true);
+    assert.doesNotMatch(req.body, /我的正文/);
+    return { hasUpdate: true, previewEntries: entries };
+  };
+  const check = await checkOfficialOta(host, 'http://127.0.0.1:8790', true);
+  assert.deepEqual(check.conflicts.map(c=>c.name), ['甲','乙','丙']);
+  assert.match(check.conflicts[0].local, /我的正文0/);
+  assert.match(check.conflicts[0].official, /新版甲/);
+  assert.equal(check.conflicts[2].position, true);
+  const result = await applyOfficialOta(host, {original:{cardVersion:'2.0.6'},entries},
+    {overwriteNames:['乙','丙'],preserveUserEdits:false});
+  assert.deepEqual(result.preservedEntryNames, ['甲']);
+  const row = name => books[primary].find(e=>e.name===name);
+  assert.equal(row('甲').content, '我的正文0');
+  assert.equal(row('甲').position.order, 20);
+  assert.equal(row('乙').content, '新版乙');
+  assert.equal(row('乙').enabled, false);
+  assert.equal(row('[手改留档] 乙').content, '我的正文1');
+  assert.equal(row('[手改留档] 乙').enabled, false);
+  assert.equal(row('丙').position.order, 20);
+  assert.equal(row('[手改留档] 丙').position.order, 30);
+  assert.ok(books[BACKUP_BOOK_NAME].some(e=>e.name.startsWith('[ota-official-new]') && e.content.includes('新版甲')));
+  await rollbackOfficialOta(host);
+  assert.equal(row('乙').content, '我的正文1');
+  assert.deepEqual(row('丙').position, before[2].position);
+  const again = () => applyOfficialOta(host,{original:{cardVersion:'2.0.6'},entries},{overwriteNames:['乙','丙']});
+  const replay = await again();
+  assert.equal(replay.updated.archivedEntries,0);
+  assert.equal(books[primary].filter(e=>e.name.startsWith('[手改留档]')).length,2);
+  await rollbackOfficialOta(host);
+  row('乙').content='第二次私人补充';
+  await again();
+  assert.equal(row('[手改留档] 乙 (2)').content,'第二次私人补充');
+  assert.equal(row('[手改留档] 乙').content,'我的正文1');
 });

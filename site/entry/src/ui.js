@@ -4,11 +4,12 @@
 // 3) 高风险写入（含可执行脚本 / 核心规则 / 卸载）弹出宿主原生 900ms 武装确认框，防网页伪造点击
 // 4) iframe 严格沙箱隔离（禁止 top-navigation），15 秒连不上自动切换本地应急卸载面板
 
+import { KIND_LABEL, OP_LABEL } from '../../shared/parts.js';
 import { getOtaStatus } from './ota.js';
 
 const WATCHDOG_MS = 15_000;
 
-export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) {
+export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
   const doc = host.win.document;
   doc.querySelectorAll('#dal-workshop-host, [data-dal-workshop]').forEach(el => el.remove());
 
@@ -41,6 +42,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       z-index: 2147483647;
       font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     }
+    *, *::before, *::after { box-sizing: border-box; }
     .shell {
       position: relative;
       width: 100%;
@@ -78,6 +80,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     }
     .bar-btn:hover { border-color: #9d8041; background: #f8f6f0; }
     iframe {
+      min-height: 0;
       flex: 1;
       width: 100%;
       border: 0;
@@ -94,6 +97,25 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       overflow-y: auto;
     }
     .offline.is-visible { display: block; }
+    .offline { overscroll-behavior: contain; line-height: 1.6; font-size: 14px; overflow-wrap: anywhere; }
+    .offline h3 { font-size: 18px; margin: 0 0 6px; }
+    .offline p, .off-meta { color:#736955; font-size: 13px; margin: 0 0 14px; }
+    .off-item, .local-parts { border:1px solid #ddcfb5; border-radius:8px; padding:14px; margin-bottom:10px; background:#fffefb; }
+    .off-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+    .off-actions button, .offline .bar-btn { min-height:38px; height:auto; }
+    .offline .danger { color: #a72c1b; }
+    .local-parts label { display:flex; gap:8px; align-items:center; min-height:44px; border-bottom:1px solid #eee7db; }
+    .local-parts input { accent-color:#89692b; width:17px; height:17px; flex:none; }
+    .local-parts .off-actions { margin-top:14px; }
+    [data-off-error] { color:#a72c1b; }
+    .bar-btn:focus-visible, .btn-primary:focus-visible { outline:2px solid #947029; outline-offset:2px; }
+    @media(max-width:540px) {
+      .bar { min-height:48px; height:auto; padding:3px 9px; }
+      .bar .bar-btn { min-height:38px; padding:0 8px; }
+      .brand::before { content:"创意工坊"; font-weight:bold; }
+      .brand span { display:none; }
+      .offline { padding:20px 14px; }
+    }
     .modal-mask {
       position: absolute;
       inset: 0;
@@ -106,6 +128,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     .modal-mask.is-open { display: grid; }
     .modal {
       width: min(440px, 100%);
+      max-height: min(80dvh, 100%); overflow:auto; overflow-wrap:anywhere; min-width:0;
       padding: 18px 20px;
       border-radius: 8px;
       background: #fffefb;
@@ -135,7 +158,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
   wrap.className = 'shell';
   wrap.innerHTML = `
     <div class="bar">
-      <span style="font-weight:600;letter-spacing:-0.01em">约会大作战 · 创意工坊</span>
+      <strong class="brand"><span>约会大作战 · 创意工坊</span></strong>
       <div class="bar-actions">
         <button type="button" class="bar-btn" data-local-mgr>本地应急管理</button>
         <button type="button" class="bar-btn" data-close>关闭 (Esc)</button>
@@ -148,7 +171,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
     ></iframe>
     <div class="offline"></div>
-    <div class="modal-mask"><div class="modal"></div></div>
+    <div class="modal-mask"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="ws-confirm-title"></div></div>
   `;
   shadow.append(style, wrap);
 
@@ -161,9 +184,15 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
   let isLive = false;
   let watchdogTimer = null;
   let pendingModalFinish = null;
+  let webDialog = false, priorFocus = null;
+  function announce(open) {
+    const win = host.win;
+    if (win.CustomEvent) win.dispatchEvent(new win.CustomEvent('dal-workshop-visibility', {detail:{open}}));
+  }
 
   function buildEmbedUrl(subPath = '/') {
     const u = new URL(subPath, siteOrigin);
+    if (u.origin !== new URL(siteOrigin).origin) throw new Error('只允许打开工坊站内页面。');
     u.searchParams.set('embed', '1');
     const stOrigin =
       host.win.location?.origin && host.win.location.origin !== 'null'
@@ -176,28 +205,37 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
   function open(opts = {}) {
     const targetPath = opts.path || '/';
     const url = buildEmbedUrl(targetPath);
+    if (!isOpen) priorFocus = doc.activeElement?.shadowRoot?.activeElement || doc.activeElement;
     offlineBox.classList.remove('is-visible');
     iframe.style.display = 'block';
+    // 已存在的 iframe 在隐藏的 popover 下导航可能得到零尺寸文档。先恢复显示和焦点，再切换发布页。
+    const root = doc.fullscreenElement || doc.body;
+    if (!supportsPopover && hostEl.parentNode && hostEl.parentNode !== root) {
+      root.appendChild(hostEl);
+      isLive = false;
+    }
+    setHostDisplay('flex');
+    wrap.classList.add('is-open');
+    try {
+      if (supportsPopover && !hostEl.matches(':popover-open')) hostEl.showPopover();
+    } catch {}
+    isOpen = true;
+    announce(true);
+    wrap.querySelector('[data-close]')?.focus?.({preventScroll:true});
     const needNavigate = !iframe.src || Boolean(opts.path) || Boolean(opts.reload) || !isLive;
     if (needNavigate) {
       isLive = false;
+      webDialog = false;
       iframe.src = url;
       clearTimeout(watchdogTimer);
       watchdogTimer = setTimeout(() => {
         if (isOpen && !isLive) {
-          runOffline('__OPEN_PANEL__');
+          runOffline('list');
         }
       }, WATCHDOG_MS);
     }
 
-    setHostDisplay('flex');
-    wrap.classList.add('is-open');
-    try {
-      if (supportsPopover && !hostEl.matches(':popover-open')) {
-        hostEl.showPopover();
-      }
-    } catch {}
-    isOpen = true;
+    if (opts.offline) runOffline('list');
   }
 
   function markConnected() {
@@ -206,6 +244,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
   }
 
   function close() {
+    if (!isOpen) return;
     if (pendingModalFinish) pendingModalFinish(false);
     clearTimeout(watchdogTimer);
     isOpen = false;
@@ -217,17 +256,20 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       }
     } catch {}
     setHostDisplay('none');
+    announce(false);
+    if (priorFocus?.isConnected) priorFocus.focus?.({preventScroll:true});
+    priorFocus = null;
   }
 
   let offlineBusy = false;
-  async function runOffline(action, bookName) {
+  async function runOffline(action, bookName, payload) {
     if (offlineBusy) return;
     offlineBusy = true;
     clearTimeout(watchdogTimer);
     const buttons = offlineBox.querySelectorAll('button');
     buttons.forEach(btn => { btn.disabled = true; });
     try {
-      await onOfflineUninstall?.(action, bookName);
+      return await onOfflineAction?.(action, bookName, payload);
     } catch (err) {
       iframe.style.display = 'none';
       offlineBox.classList.add('is-visible');
@@ -238,7 +280,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
         message.setAttribute('role', 'alert');
         offlineBox.prepend(message);
       }
-      message.textContent = '操作失败，未确认完成。' + (err?.message || '请稍后重试。');
+      message.textContent = err?.message || '操作尚未完成，请重试。';
     } finally {
       buttons.forEach(btn => { btn.disabled = false; });
       offlineBusy = false;
@@ -253,8 +295,13 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     const otaInfo = status?.canRollback ? status : null;
     offlineBox.innerHTML = `
       <div data-off-error role="alert">${escHtml(status?.backupWarning)}</div>
-      <h3 style="margin:0 0 8px;font-size:17px">本地已安装作品与热更应急管理</h3>
-      <p style="margin:0 0 16px;color:#6e685c;font-size:13px">即使工坊网站维护或断网，你也可以在此随时回退官方热更，或卸载本地已安装的扩展。</p>
+      <h3>本地应急管理</h3>
+      <p>无需连接工坊，在当前酒馆管理扩展和回退热更。</p>
+      <div style="margin-bottom:16px">
+        <input type="file" accept=".json,application/json" data-off-file hidden>
+        <button type="button" class="bar-btn" data-off-pick>导入本地作品包 (.json)</button>
+      </div>
+      <div data-off-preview></div>
       ${
         otaInfo
           ? `<div style="padding:12px;border:1px solid rgba(157,128,65,0.42);background:#faf6eb;border-radius:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px">
@@ -271,12 +318,14 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
           ? list
               .map(
                 it => `
-            <div style="padding:12px;border:1px solid rgba(157,128,65,0.28);background:#fffefb;border-radius:8px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px">
-              <div>
-                <div style="font-weight:600">${escHtml(it.title || it.workId)}</div>
-                <div style="font-size:12px;color:#6e685c">v${it.version || 1} · ${it.records?.length || 0} 个部件</div>
+            <div class="off-item">
+              <strong>${escHtml(it.title || it.workId)}</strong>
+              <div class="off-meta">v${escHtml(it.version || 1)} · ${it.records?.length || 0} 个部件${it.paused ? ' · 已暂停' : ''}</div>
+              <div class="off-actions">
+                <button type="button" class="bar-btn" data-off-pause="${escHtml(it.workId)}">${it.paused ? '启用' : '暂停'}</button>
+                <button type="button" class="bar-btn" data-off-export="${escHtml(it.workId)}">导出本地包</button>
+                <button type="button" class="bar-btn danger" data-off-uninst="${escHtml(it.workId)}">卸载并还原</button>
               </div>
-              <button type="button" class="bar-btn" data-off-uninst="${escHtml(it.workId)}" style="color:#b42318">卸载并还原</button>
             </div>`,
               )
               .join('')
@@ -296,9 +345,55 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       iframe.style.display = 'block';
     });
     offlineBox.querySelector('[data-off-ota-rb]')?.addEventListener('click', () =>
-      runOffline('__ROLLBACK_OTA__', ledger.bookName));
+      runOffline('rollback', ledger.bookName));
+    const picker = offlineBox.querySelector('[data-off-file]');
+    const preview = offlineBox.querySelector('[data-off-preview]');
+    offlineBox.querySelector('[data-off-pick]')?.addEventListener('click', () => picker.click());
+    picker?.addEventListener('change', async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      picker.value = '';
+      const error = offlineBox.querySelector('[data-off-error]');
+      error.textContent = '';
+      preview.replaceChildren();
+      try {
+        const bundle = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+        if (!Array.isArray(bundle?.parts) || !bundle.parts.length) throw new Error('没有找到可导入的作品部件。');
+        preview.innerHTML = '<div class="local-parts"><strong>' + escHtml(bundle.work?.title || file.name) + '</strong>' +
+          bundle.parts.map((p,i) => '<label><input type="checkbox" checked value="' + i + '">' +
+            escHtml([KIND_LABEL[p.kind] || p.kind, OP_LABEL[p.op] || '新添', p.name || p.data?.name || p.data?.title || p.data?.character].filter(Boolean).join(' · ')) +
+            '</label>').join('') +
+          '<div class="off-actions"><button type="button" class="btn-primary" data-off-import>导入所选</button>' +
+          '<button type="button" class="bar-btn" data-off-cancel>取消</button></div></div>';
+        preview.querySelector('[data-off-cancel]').onclick = () => preview.replaceChildren();
+        preview.querySelector('[data-off-import]').onclick = () => {
+          const selectedOrds = [...preview.querySelectorAll('input:checked')].map(box => {
+            const index = Number(box.value);
+            return bundle.parts[index].ord ?? index;
+          });
+          runOffline('import',ledger.bookName,{bundle,selectedOrds});
+        };
+      } catch (e) {
+        error.textContent = e instanceof SyntaxError ? '未能读懂这份 JSON，请选择工坊作品包。' : e.message;
+      }
+    });
+    offlineBox.querySelectorAll('[data-off-pause]').forEach(btn => {
+      const id = btn.dataset.offPause;
+      btn.onclick = () => runOffline('pause', ledger.bookName, {workId:id,paused:!ledger.installed[id].paused});
+    });
+    offlineBox.querySelectorAll('[data-off-export]').forEach(btn => {
+      btn.onclick = async () => {
+        const bundle = await runOffline('export', ledger.bookName, {workId:btn.dataset.offExport});
+        if (!bundle) return;
+        const link = doc.createElement('a');
+        link.href = host.win.URL.createObjectURL(new Blob([JSON.stringify(bundle)],{type:'application/json'}));
+        link.download = '约战工坊-' + bundle.work.title.replace(/[\\/:*?"<>|]/g,'_') + '.json';
+        link.click();
+        setTimeout(()=>host.win.URL.revokeObjectURL(link.href),4000);
+      };
+    });
     offlineBox.querySelectorAll('[data-off-uninst]').forEach(btn => {
-      btn.addEventListener('click', () => runOffline(btn.dataset.offUninst, ledger.bookName));
+      btn.addEventListener('click', () => runOffline('uninstall', ledger.bookName, {workId:btn.dataset.offUninst}));
     });
   }
 
@@ -307,7 +402,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     if (pendingModalFinish) pendingModalFinish(false);
     return new Promise(resolve => {
       modalCard.innerHTML = `
-        <h3>${escHtml(title)}</h3>
+        <h3 id="ws-confirm-title">${escHtml(title)}</h3>
         <ul>${summaryLines.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>
         <div class="modal-foot">
           <button type="button" class="bar-btn" data-m-cancel>取消</button>
@@ -316,7 +411,10 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
       `;
       const okBtn = modalCard.querySelector('[data-m-ok]');
       const cancelBtn = modalCard.querySelector('[data-m-cancel]');
+      const previous = shadow.activeElement;
       modalMask.classList.add('is-open');
+      for (const node of [iframe,offlineBox,wrap.querySelector('.bar')]) node.inert = true;
+      cancelBtn.focus?.({preventScroll:true});
 
       const armTimer = setTimeout(() => {
         okBtn.disabled = false;
@@ -327,6 +425,8 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
         clearTimeout(armTimer);
         pendingModalFinish = null;
         modalMask.classList.remove('is-open');
+        for (const node of [iframe,offlineBox,wrap.querySelector('.bar')]) node.inert = false;
+        previous?.focus?.({preventScroll:true});
         resolve(val);
       };
       pendingModalFinish = finish;
@@ -339,45 +439,33 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
 
   wrap.querySelector('[data-close]').addEventListener('click', close);
   wrap.querySelector('[data-local-mgr]').addEventListener('click', () => {
-    runOffline('__OPEN_PANEL__');
+    runOffline('list');
   });
 
-  const onKeydown = e => {
-    if (!isOpen || e.key !== 'Escape') return;
-    e.stopPropagation();
+  function back() {
+    if (!isOpen) return false;
     if (pendingModalFinish) pendingModalFinish(false);
-    else close();
+    else if (offlineBox.classList.contains?.('is-visible') && isLive) {
+      offlineBox.classList.remove('is-visible');
+      iframe.style.display = 'block';
+      iframe.focus?.();
+    } else if (webDialog) {
+      iframe.contentWindow.postMessage({ns:'dal-workshop',dir:'back'}, new URL(siteOrigin).origin);
+      webDialog = false;
+    } else close();
+    return true;
+  }
+  const onKeydown = e => {
+    if (!isOpen || e.key !== 'Escape' || e.isComposing) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    if (!e.repeat) back();
   };
   doc.addEventListener('keydown', onKeydown, true);
-
-  // TauriTavern 兼容点 4：链式接管移动端物理返回键
-  const prevBack = typeof host.win.__TAURITAVERN_HANDLE_BACK__ === 'function' ? host.win.__TAURITAVERN_HANDLE_BACK__ : null;
-  const handleBack = (...args) => {
-    if (isOpen) {
-      if (pendingModalFinish) pendingModalFinish(false);
-      else close();
-      return true;
-    }
-    return prevBack ? prevBack.apply(host.win, args) : false;
-  };
-  if (host.isTauri) {
-    try {
-      host.win.__TAURITAVERN_HANDLE_BACK__ = handleBack;
-    } catch {}
-  }
-
   function destroy() {
-    if (pendingModalFinish) pendingModalFinish(false);
+    close();
     clearTimeout(watchdogTimer);
     doc.removeEventListener('keydown', onKeydown, true);
-    if (host.isTauri) {
-      try {
-        if (host.win.__TAURITAVERN_HANDLE_BACK__ === handleBack) {
-          if (prevBack) host.win.__TAURITAVERN_HANDLE_BACK__ = prevBack;
-          else delete host.win.__TAURITAVERN_HANDLE_BACK__;
-        }
-      } catch {}
-    }
     hostEl.remove();
   }
 
@@ -386,6 +474,9 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineUninstall }) 
     close,
     destroy,
     markConnected,
+    back,
+    isOpen: () => isOpen,
+    setDialogOpen(open) { webDialog = open; },
     get contentWindow() {
       return iframe.contentWindow;
     },

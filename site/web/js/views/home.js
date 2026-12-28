@@ -3,7 +3,8 @@ import { $$, esc, icon } from '../lib/dom.js';
 import { api, qs } from '../lib/api.js';
 import { buildHref, navigate } from '../lib/router.js';
 import { BUILTIN_AVATARS, BUILTIN_MAP_COVERS, BUILTIN_SPIRITS } from '/shared/card-catalog.js';
-import { SECTION_LABEL, WB_CATEGORIES } from '/shared/parts.js';
+import { COMMON_TAGS, KINDS, KIND_LABEL, KIND_SECTION, SECTION_LABEL, WB_CATEGORIES } from '/shared/parts.js';
+import { authorLink, intimate, isHidden, tagLinks } from '../lib/gallery.js';
 
 // 为每件作品自动匹配最契合的精灵灵力色、拉丁代号与卡片微缩画条（充分利用卡内内置原画）
 function enrichWorkVisual(w) {
@@ -47,7 +48,10 @@ function enrichWorkVisual(w) {
 }
 
 export async function renderHome(container, state) {
-  const { section, category, spirit, q, sort, page } = state;
+  const { section, category, spirit, q, sort, page, author, tag, kind } = state;
+  const path = author ? `/u/${encodeURIComponent(author)}` : '/';
+  const params = { section, category, spirit, q, sort, tag, kind };
+  const hide = isHidden();
 
   // 合并顶部精灵筛选与搜索词
   const apiQ = [spirit, q].filter(Boolean).join(' ').trim();
@@ -59,49 +63,54 @@ export async function renderHome(container, state) {
 
   let res;
   try {
-    res = await api(`/api/works?${qs({ section, category, q: apiQ, sort, page })}`);
+    const endpoint = author ? `/api/users/${encodeURIComponent(author)}` : '/api/works';
+    res = await api(`${endpoint}?${qs({ section, category, q: apiQ, sort, page, kind, tag, hideIntimate: hide ? 1 : '' })}`);
   } catch (err) {
     container.innerHTML = `<div class="ws-empty"><p>${esc(err.message)}</p></div>`;
     return;
   }
 
-  const items = res.items || [];
+  const items = (res.items || res.works || []).filter(w => !hide || !intimate(w));
   const installedMap = state.hostStatus?.installed || {};
 
-  // 轻量化次级条：世界书子分类胶囊 + 右侧排序切换
-  const wbChipsHtml =
-    section === 'worldbook'
-      ? `<div class="ws-subchips">
-          <a data-nav href="${esc(buildHref('/', { section: 'worldbook', spirit, q, sort: sort === 'updated' ? '' : sort }))}" class="ws-chip ${!category ? 'is-active' : ''}">全部条目</a>
-          ${WB_CATEGORIES.map(
-            cat =>
-              `<a data-nav href="${esc(buildHref('/', { section: 'worldbook', category: cat, spirit, q, sort: sort === 'updated' ? '' : sort }))}" class="ws-chip ${category === cat ? 'is-active' : ''}">${esc(cat)}</a>`,
-          ).join('')}
-        </div>`
-      : spirit
-        ? `<div class="ws-subchips">
-            <span class="ws-chip is-active">当前精灵：${esc(spirit)}</span>
-            <a data-nav href="${esc(buildHref('/', { section, q, sort: sort === 'updated' ? '' : sort }))}" class="ws-chip">重置</a>
-          </div>`
-        : '<div></div>';
-
+  const chip = (label, values, selected) => `<a class="ws-chip ${selected ? 'is-active' : ''}" data-nav
+    href="${esc(buildHref(path, { ...params, ...values }))}">${esc(label)}</a>`;
+  const kinds = KINDS.filter(k => KIND_SECTION[k] === section);
+  const tagList = !tag || COMMON_TAGS.includes(tag) ? COMMON_TAGS : [tag, ...COMMON_TAGS];
   const subbarHtml = `
+    ${author ? `<div class="ws-author-heading">
+      <a data-nav href="${esc(buildHref('/'))}" class="ws-back">${icon('back')}画廊</a>
+      <h1>${esc(res.user?.name || '创作者')} 的作品</h1>
+    </div>` : ''}
     <div class="ws-subbar">
-      ${wbChipsHtml}
-      <div class="ws-sorts" role="tablist" aria-label="排序方式">
+      ${kinds.length > 1 ? `<nav class="ws-subchips" aria-label="筛选部件">
+        ${chip('全部', { kind: '', category: '' }, !kind && !category)}
+        ${kinds.map(k => chip(KIND_LABEL[k], { kind: k, category: '' }, kind === k)).join('')}
+      </nav>` : ''}
+      ${section === 'worldbook' && (!kind || kind === 'entry') ? `<div class="ws-subchips">
+        ${WB_CATEGORIES.map(cat => chip(cat, { category: category === cat ? '' : cat, kind: 'entry' }, category === cat)).join('')}
+      </div>` : ''}
+      <div class="ws-actions">
+        <select id="tagFilter" class="ws-select ws-filter" aria-label="作品标签">
+          <option value="">所有标签</option>
+          ${tagList.map(t => `<option value="${esc(t)}" ${tag === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+        </select>
+        ${spirit ? chip(`${spirit} ×`, { spirit: '' }, true) : ''}
+        ${tag ? chip(`${tag} ×`, { tag: '' }, true) : ''}
+      </div>
+      <div class="ws-sorts" role="group" aria-label="排序方式">
         ${[
-          ['updated', '最近更新'],
-          ['downloads', '最多导入'],
-          ['likes', '最多赞'],
-          ['new', '最新'],
-        ]
-          .map(
-            ([k, label]) =>
-              `<button type="button" data-sort="${k}" class="${sort === k ? 'is-active' : ''}">${label}</button>`,
-          )
-          .join('')}
+          ['', '推荐'], ['updated', '最近更新'], ['downloads', '最多导入'], ['likes', '最多赞'], ['new', '最新'],
+        ].map(([k, label]) => `<button type="button" data-sort="${k}" class="${sort === k ? 'is-active' : ''}">${label}</button>`).join('')}
       </div>
     </div>`;
+
+  const selectFilter = (name, value) => navigate(path, { query: { ...params, [name]: value } });
+  const bindFilters = () => {
+    container.querySelector('#tagFilter').onchange = e => selectFilter('tag', e.target.value);
+    for (const btn of $$('[data-sort]', container)) btn.onclick = () => selectFilter('sort', btn.dataset.sort);
+    for (const btn of $$('[data-page]', container)) btn.onclick = () => selectFilter('page', Number(btn.dataset.page) === 1 ? '' : btn.dataset.page);
+  };
 
   if (!items.length) {
     const label = spirit ? `与「${spirit}」相关的作品` : section ? SECTION_LABEL[section] || '当前分类' : q ? `「${q}」` : '工坊';
@@ -116,20 +125,23 @@ export async function renderHome(container, state) {
           </a>
         </div>
       </div>`;
-    bindSorts(container, state);
+    bindFilters();
     return;
   }
 
-  const useHeroFirst = !section && !spirit && !q && page === 1 && items.length >= 2;
+  const useHeroFirst = !author && !section && !spirit && !q && !tag && !kind && page === 1;
 
   const cardsHtml = items
     .map((w, idx) => {
       const vis = enrichWorkVisual(w);
+      const masked = intimate(w);
       const inst = installedMap[w.id];
       const hasCompanionWb = w.section === 'spirit' && Array.isArray(w.kinds) && w.kinds.includes('entry');
       const kindLabel = hasCompanionWb ? '角色 · 含世界书' : SECTION_LABEL[w.section] || '作品';
       const summary = w.summary || formatFallbackSummary(w);
       const href = buildHref(`/w/${encodeURIComponent(w.id)}`);
+      const links = tagLinks(w.tags || [], 2);
+      const feature = w.featured ? '<span class="ws-pick">精选</span>' : '';
       const isTransparentStandee = String(w.cover || '').startsWith('/art/opening-preview/');
 
       let badge = '';
@@ -144,28 +156,29 @@ export async function renderHome(container, state) {
         badge = `<span class="ws-card-badge is-code">含脚本</span>`;
       }
 
+      if (masked) badge = '<span class="ws-card-badge">亲密内容 · 已遮罩</span>';
       if (useHeroFirst && idx === 0) {
         return `
-          <a data-nav href="${esc(href)}" class="ws-hero-card" style="--sp-c:${vis.color}">
+          <article class="ws-hero-card${masked ? ' ws-masked' : ''}" style="--sp-c:${vis.color}">
             <img class="ws-hero-bg" src="${esc(isTransparentStandee ? vis.heroBg : w.cover)}" style="${isTransparentStandee ? '' : 'object-position:center 22%;filter:brightness(0.84) saturate(1.04)'}" alt="" loading="eager">
             <div class="ws-hero-scrim"></div>
             ${isTransparentStandee ? `<img class="ws-hero-portrait" src="${esc(w.cover)}" alt="${esc(w.title)}" loading="eager">` : ''}
             ${badge}
             <div class="ws-hero-copy">
               <span class="ws-hero-sigil">◆ ${esc(vis.sigil)} · ${esc(kindLabel)}</span>
-              <h2>${esc(w.title)}</h2>
+              <h2><a data-nav class="ws-preview-link" href="${esc(href)}">${esc(w.title)}</a></h2>
               <p>${esc(summary)}</p>
               <div class="ws-hero-meta">
-                <span>${esc(w.author?.name || '匿名')}</span>
+                ${feature}${authorLink(w.author)}
                 <span>·</span>
                 <span>${w.downloads || 0} 导入 · ${w.likes || 0} 赞</span>
               </div>
             </div>
-          </a>`;
+          </article>`;
       }
 
       return `
-        <a data-nav href="${esc(href)}" class="ws-card" style="--sp-c:${vis.color};--i:${idx}">
+        <article class="ws-card${masked ? ' ws-masked' : ''}" style="--sp-c:${vis.color};--i:${idx}">
           <div class="ws-card-media">
             <img class="ws-cover-img" src="${esc(w.cover)}" style="object-position:${esc(vis.focus)}" alt="${esc(w.title)}" loading="lazy">
             ${
@@ -180,14 +193,15 @@ export async function renderHome(container, state) {
               <span>${esc(kindLabel)}</span>
               <span>${esc(vis.sigil)}</span>
             </div>
-            <h2 class="ws-card-title">${esc(w.title)}</h2>
+            <h2 class="ws-card-title"><a data-nav class="ws-preview-link" href="${esc(href)}">${esc(w.title)}</a></h2>
             <p class="ws-card-desc">${esc(summary)}</p>
+            ${links ? `<div class="ws-actions">${links}</div>` : ''}
             <div class="ws-card-meta">
-              <span>${esc(w.author?.name || '匿名')}</span>
+              ${feature}${authorLink(w.author)}
               <span>${w.downloads || 0} 导入 · ${w.likes || 0} 赞</span>
             </div>
           </div>
-        </a>`;
+        </article>`;
     })
     .join('');
 
@@ -202,33 +216,7 @@ export async function renderHome(container, state) {
       : '';
 
   container.innerHTML = `${subbarHtml}<div class="ws-bento">${cardsHtml}</div>${pagerHtml}`;
-  bindSorts(container, state);
-
-  $$('[data-page]', container).forEach(btn => {
-    btn.addEventListener('click', () => {
-      const next = Number(btn.dataset.page);
-      if (next >= 1 && next <= totalPages) {
-        navigate('/', { query: { section, category, spirit, q, sort: sort === 'updated' ? '' : sort, page: next > 1 ? next : '' } });
-      }
-    });
-  });
-}
-
-function bindSorts(container, state) {
-  $$('[data-sort]', container).forEach(btn => {
-    btn.onclick = () => {
-      const nextSort = btn.dataset.sort;
-      navigate('/', {
-        query: {
-          section: state.section,
-          category: state.category,
-          spirit: state.spirit,
-          q: state.q,
-          sort: nextSort === 'updated' ? '' : nextSort,
-        },
-      });
-    };
-  });
+  bindFilters();
 }
 
 function formatFallbackSummary(w) {

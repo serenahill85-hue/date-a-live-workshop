@@ -129,7 +129,8 @@ export async function storeUploadedImage(config, buf, kind = 'avatar') {
   if (!Buffer.isBuffer(buf) || !buf.length) fail(400, 'bad-image', '未收到图片内容');
   if (buf.length > maxBytes * 2) fail(413, 'image-too-large', '图片体积超出限制');
 
-  if (config.cwebp) {
+  // 画布上传的合规 WebP 直接走下方净化与尺寸检查，避免差分图经历第二次有损压缩。
+  if (config.cwebp && (!isWebp(buf) || buf.length > maxBytes)) {
     const dir = await mkdtemp(join(tmpdir(), 'dalimg-'));
     try {
       const src = join(dir, 'in.img');

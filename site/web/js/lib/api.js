@@ -1,6 +1,8 @@
 const TOKEN_KEY = 'dalcygf-token';
+let pageToken;
 
 export function getToken() {
+  if (pageToken !== undefined) return pageToken;
   try {
     return localStorage.getItem(TOKEN_KEY) || '';
   } catch {
@@ -9,9 +11,11 @@ export function getToken() {
 }
 
 export function setToken(token) {
+  pageToken = token || '';
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
+    pageToken = undefined;
   } catch {}
 }
 

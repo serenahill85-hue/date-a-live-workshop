@@ -20,6 +20,9 @@ export function analyzeCode(kind, data) {
   const rawJson = JSON.stringify(data);
   const hiddenChars = BIDI_RE.test(rawJson);
 
+  // 音频外链无论扩展名如何，均需向玩家展示远端域名。
+  if (kind === 'audio' && data.url) return { flag: 'remote', urls: [data.url], hiddenChars };
+
   // 纯数据部件（角色、存档、头像、插画相册）不含可执行代码
   if (kind === 'spirit' || kind === 'save' || kind === 'avatar' || kind === 'cg') {
     return { flag: 'none', urls: [], hiddenChars };

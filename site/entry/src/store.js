@@ -133,13 +133,13 @@ export async function saveLedger(host, ledger) {
 
 export function backupEntryName(bookName, kind, backupKey, ledger) {
   const legacy = Object.values(ledger?.installed || {}).some(item =>
-    item.records?.some(r => (!item.scoped || r.legacyBackup) && r.kind === kind && r.targetKey === backupKey && r.op !== 'add'));
+    !item.paused && item.records?.some(r => (!item.scoped || r.legacyBackup) && r.kind === kind && r.targetKey === backupKey && r.op !== 'add'));
   return '[backup] ' + kind + ':' + (legacy ? backupKey : JSON.stringify([bookName || '', backupKey]));
 }
 
 export function otherBookHasWork(host, bookName, workId) {
   return Object.entries(readRoot(host).books || {}).some(([name, ledger]) =>
-    name !== bookName && Object.hasOwn(ledger.installed || {}, workId));
+    name !== bookName && Object.hasOwn(ledger.installed || {}, workId) && !ledger.installed[workId].paused);
 }
 
 // 一次安装或卸载只读写一次备份书。覆盖层独立于官方基线，OTA 改写基线不会覆盖模组。
@@ -185,7 +185,7 @@ export function modBackups(host, ledger) {
 }
 
 export async function inspectCardMismatch(host, ledger) {
-  const installedList = Object.values(ledger.installed || {});
+  const installedList = Object.values(ledger.installed || {}).filter(item=>!item.paused);
   if (!installedList.length) return false;
   const curVer = host.currentCardVersion();
   if (ledger.cardVer && ledger.cardVer !== curVer) return true;

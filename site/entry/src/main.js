@@ -3,15 +3,17 @@
 // 1) 绝不在运行期调用 replaceScriptButtons（按钮已在脚本 JSON 静态声明；运行期改写会触发 16MB 角色扩展写回与脚本无限重载卡死）
 // 2) 浮层 DOM 与 iframe 按需挂载，普通进卡不创建，热更脚本重载后可续接刚才的更新页
 // 3) 跨设备头像缓存回填延迟在空闲时执行，进卡零主线程阻塞；脚本卸载/切换聊天时完整拆掉监听与浮层
-import { sanitizeDraftForPublish } from '../../shared/parts.js';
-import { attachHostBridge } from './bridge.js';
-import { executeUninstallWork } from './core.js';
+import { partImageHashes, sanitizeDraftForPublish } from '../../shared/parts.js';
+import { attachHostBridge, importBundle } from './bridge.js';
+import { executeUninstallWork, setWorkPaused } from './core.js';
+import { exportWork } from './bundle.js';
 import { createEventBinder, createStHost } from './host.js';
-import { applyRuntimeMediaHooks, hydrateMissingPhoneBlobs } from './media.js';
+import { applyRuntimeMediaHooks, hydrateMissingPhoneBlobs, imageUrl, persistPhoneImage } from './media.js';
 import { checkOfficialOta, getOtaStatus, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
 import { deleteSaveSlot, loadSavesStore, upsertSaveSlot } from './saves.js';
 import { loadSpiritLibrary, removeLibrarySpiritById, upsertLibrarySpirit } from './spirits.js';
 import { loadCurrentLedger } from './store.js';
+import { changeSeat, getSeats } from './seats.js';
 import { createWorkshopOverlay } from './ui.js';
 
 const SITE_ORIGIN = typeof __DAL_WORKSHOP_SITE_ORIGIN__ !== 'undefined' ? __DAL_WORKSHOP_SITE_ORIGIN__ : 'http://localhost:8790';
@@ -31,17 +33,33 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
   let detachBridge = null;
   let hydrateTimer = null;
   let resumedOta = null;
+  const updates = {official:false, works:false};
+  function setUpdates(available, key) {
+    if (updates[key] === Boolean(available)) return;
+    updates[key] = Boolean(available);
+    const win = host.win;
+    if (win.CustomEvent) win.dispatchEvent(new win.CustomEvent('dal-workshop-update'));
+  }
 
   function ensureOverlay() {
     if (overlay) return overlay;
     overlay = createWorkshopOverlay(host, {
       siteOrigin: SITE_ORIGIN,
-      async onOfflineUninstall(workId, bookName) {
-        if (workId === '__ROLLBACK_OTA__') {
-          await rollbackOfficialOta(host, bookName);
-        } else if (workId !== '__OPEN_PANEL__') {
-          if (bookName && (await host.getCharBookNames()).primary !== bookName) throw new Error('主书已切换，请重新打开管理页。');
+      async onOfflineAction(action, bookName, payload = {}) {
+        if (bookName && (await host.getCharBookNames()).primary !== bookName) throw new Error('主书已切换，请重新打开管理页。');
+        const { workId } = payload;
+        if (action === 'export') return exportWork(host, workId);
+        if (action === 'rollback') await rollbackOfficialOta(host, bookName);
+        if (action === 'pause') await setWorkPaused(host, workId, payload.paused);
+        if (action === 'uninstall') {
+          if (!await overlay.confirmArmed({
+            title:'卸载并还原', summaryLines:['将移除这件作品的生效内容，恢复下层和原件。'], actionLabel:'确认卸载'
+          })) return;
           await executeUninstallWork(host, workId);
+        }
+        if (action === 'import') {
+          const result = await importBundle(host, overlay, payload.bundle, payload.selectedOrds);
+          if (result.cancelled) return;
         }
         await overlay?.renderOfflineManager(await loadCurrentLedger(host));
       },
@@ -49,6 +67,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     detachBridge = attachHostBridge(host, overlay, {
       siteOrigin: SITE_ORIGIN,
       resumedOta,
+      setUpdates,
       getPendingPublishDraft: () => pendingPublishDraft,
       clearPendingPublishDraft: () => {
         pendingPublishDraft = null;
@@ -64,6 +83,8 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     applyRuntimeMediaHooks(host, ledger);
     const hashesToHydrate = [
       ...(ledger.avatars?.extras || []).map(a => a.hash),
+      ...Object.values(ledger.installed || {}).filter(item=>!item.paused)
+        .flatMap(item=>(item.parts || []).flatMap(p=>partImageHashes(p.kind,p.data))),
       ...loadSpiritLibrary(host)
         .map(s => String(s.spirit?.avatar || '').replace(/^avatar:/, ''))
         .filter(h => /^[0-9a-f]{64}$/i.test(h)),
@@ -116,6 +137,14 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
       pendingPublishDraft = { type: 'save', save: { name: name || '开局存档', draft: cleanDraft } };
       ensureOverlay().open({ path: '/publish?from=card-save' });
     },
+    back: () => overlay?.back() || false,
+    isOpen: () => Boolean(overlay?.isOpen()),
+    hasUpdates: () => updates.official || updates.works,
+    persistImage: blob => persistPhoneImage(host, blob),
+    imageUrl,
+    getSeats: () => getSeats(host),
+    joinSpirit: (libId, slot) => changeSeat(host, slot, String(libId || '')),
+    leaveSpirit: slot => changeSeat(host, slot, null),
     getSpirits: () => loadSpiritLibrary(host),
     upsertLocalSpirit: sp => upsertLibrarySpirit(host, sp),
     removeLocalSpirit: libId => removeLibrarySpiritById(host, libId),
@@ -123,7 +152,11 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     saveSlot: opts => upsertSaveSlot(host, opts),
     deleteSlot: slotId => deleteSaveSlot(host, slotId),
     getEffectiveVersion: () => resolveEffectiveCardVersion(host),
-    checkOta: () => checkOfficialOta(host, SITE_ORIGIN),
+    async checkOta() {
+      const status = await checkOfficialOta(host, SITE_ORIGIN);
+      setUpdates(status.hasUpdate, 'official');
+      return status;
+    },
   };
 
   host.win.DALWorkshop = api;
@@ -137,6 +170,16 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     }
   } catch {}
 
+  // 工坊、剧场与手机共用同一个返回入口，避免脚本重载后串起已销毁的处理器。
+  const prevBack = host.win.__TAURITAVERN_HANDLE_BACK__;
+  function handleBack(...args) {
+    if (api.isOpen()) return api.back();
+    if (host.win.__DAL_PANEL_V2_INSTANCE__?.panel?.back?.()) return true;
+    return typeof prevBack === 'function' ? prevBack.apply(host.win,args) : false;
+  }
+  if (host.isTauri || typeof prevBack === 'function') {
+    try { host.win.__TAURITAVERN_HANDLE_BACK__ = handleBack; } catch {}
+  }
   let stopped = false;
   const cleanup = () => {
     if (stopped) return;
@@ -150,6 +193,10 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     overlay?.destroy();
     overlay = null;
     try {
+      if (host.win.__TAURITAVERN_HANDLE_BACK__ === handleBack) {
+        if (prevBack) host.win.__TAURITAVERN_HANDLE_BACK__ = prevBack;
+        else delete host.win.__TAURITAVERN_HANDLE_BACK__;
+      }
       if (host.win.__DAL_WORKSHOP_CLEANUP__ === cleanup) delete host.win.__DAL_WORKSHOP_CLEANUP__;
       if (host.win.DALWorkshop === api) delete host.win.DALWorkshop;
     } catch {}

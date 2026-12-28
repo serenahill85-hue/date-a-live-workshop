@@ -1,13 +1,13 @@
 // 方案 2 · 灵装画廊主控外壳：全幅画廊顶栏、顶部 17 精灵内置头像共振筛选带、灵力色动态主题同步与宿主桥接握手。
-import { $, $$, esc, icon } from './lib/dom.js';
-import { api } from './lib/api.js';
+import { $, $$, esc, icon, toast } from './lib/dom.js';
+import { isHidden, toggleVisibility } from './lib/gallery.js';
 import { authState, initAuth, onAuthChange, openLoginDialog } from './lib/auth.js';
 import { callHost, embedded } from './lib/bridge.js';
 import { buildHref, currentRoute, navigate, onRouteChange } from './lib/router.js';
 import { renderAdmin } from './views/admin.js';
-import { renderGuide } from './views/guide.js?v=205';
+import { renderGuide } from './views/guide.js?v=206';
 import { renderHome } from './views/home.js';
-import { renderImports } from './views/imports.js?v=200';
+import { renderImports } from './views/imports.js?v=206';
 import { renderOriginal } from './views/original.js';
 import { renderStudio } from './views/studio.js';
 import { renderWork } from './views/work.js';
@@ -43,15 +43,11 @@ const SPIRIT_RIBBON_LIST = RIBBON_ORDER.map(fullName => {
 }).filter(x => x.ava);
 
 const appCtx = {
-  stats: null,
   hostStatus: null,
   hostError: '',
   otaStatus: null,
   otaError: '',
   renderChrome: () => renderChrome(),
-  async refreshStats() {
-    appCtx.stats = await api('/api/stats').catch(() => null);
-  },
   async refreshHostStatus() {
     if (!embedded) return null;
     appCtx.hostError = '';
@@ -65,12 +61,14 @@ const appCtx = {
       appCtx.hostStatus = null;
       appCtx.hostError = err?.message || '宿主桥接未响应';
     }
+    const { pathname } = currentRoute();
+    if (pathname === '/new' || pathname === '/publish' || pathname.endsWith('/edit')) return res;
     const cardVer = res?.cardVer || '';
     if (cardVer) {
       try {
         let data = null;
         if (res && Object.hasOwn(res, 'baseCardVer')) {
-          data = await callHost('checkOta', {}, 10_000).catch(() => null);
+          data = await callHost('checkOta', { preview: pathname === '/imports' }, 20_000).catch(() => null);
         }
         if (!data) {
           const r = await fetch(`/api/originals/ota-check?cardVer=${encodeURIComponent(cardVer)}&_t=${Date.now()}`, {
@@ -99,7 +97,9 @@ function renderChrome() {
   const activeSection = isHome ? query.get('section') || '' : '';
   const activeSpirit = isHome ? query.get('spirit') || '' : '';
   const activeQ = query.get('q') || '';
-  const activeSort = query.get('sort') || 'updated';
+  const activeSort = query.get('sort') || '';
+  const filters = isHome ? { tag: query.get('tag'), kind: query.get('kind'), category: query.get('category') } : {};
+  const hidden = isHidden();
   const installedCount = Object.keys(appCtx.hostStatus?.installed || {}).length;
   const isDark = document.documentElement.dataset.theme === 'dark';
   const user = authState.user;
@@ -154,11 +154,14 @@ function renderChrome() {
       </div>
 
       <div class="ws-top-right">
+        <button type="button" class="btn icon-only" id="btnVisibilityToggle" aria-pressed="${hidden}" aria-label="完全隐藏亲密内容" title="亲密内容${hidden ? '已隐藏，点此改为遮罩' : '已遮罩，点此完全隐藏'}">
+          ${icon(hidden ? 'hide' : 'mask')}
+        </button>
         <button type="button" class="btn icon-only" id="btnThemeToggle" title="切换宣纸昼色 / 星夜深色" aria-label="切换昼夜外观">
           ${icon(isDark ? 'sun' : 'moon')}
         </button>
         ${userHtml}
-        <a data-nav href="${esc(buildHref('/new'))}" class="btn primary">
+        <a data-nav href="${esc(buildHref('/new'))}" class="btn primary" aria-label="发布作品">
           ${icon('plus')}<span>发布</span>
         </a>
       </div>
@@ -190,7 +193,7 @@ function renderChrome() {
             section: activeSection,
             spirit: nextSp,
             q: activeQ,
-            sort: activeSort === 'updated' ? '' : activeSort,
+            sort: activeSort, ...filters,
           },
         });
       };
@@ -199,6 +202,23 @@ function renderChrome() {
     ribbonWrap.hidden = true;
   }
 
+  // 横向分类条换页后，始终让当前分区留在视口里。
+  const selectedTab = $('.ws-nav-tabs .is-active', topbar);
+  if (selectedTab) {
+    const tabs = selectedTab.parentElement;
+    const rect = selectedTab.getBoundingClientRect(), track = tabs.getBoundingClientRect();
+    if (rect.right > track.right || rect.left < track.left) {
+      tabs.scrollLeft += rect.left - track.left - (track.width - rect.width) / 2;
+    }
+  }
+  $('#btnVisibilityToggle', topbar).onclick = () => {
+    toast(toggleVisibility() ? '已隐藏亲密分级作品' : '亲密图片以遮罩显示');
+    if (isHome || /^\/(?:u|w)\/[^/]+$/.test(pathname)) dispatchRoute();
+    else {
+      renderChrome();
+      ($('#myLikes') || $('#view')).dispatchEvent(new Event('ws-visibility'));
+    }
+  };
   // 顶栏事件绑定
   $('#btnThemeToggle', topbar)?.addEventListener('click', () => {
     window.__dalToggleTheme?.();
@@ -216,7 +236,7 @@ function renderChrome() {
         query: {
           section: activeSection,
           spirit: activeSpirit,
-          sort: activeSort === 'updated' ? '' : activeSort,
+          sort: activeSort, ...filters,
           q: sInp.value.trim(),
         },
       });
@@ -228,18 +248,35 @@ let routeSeq = 0;
 
 async function dispatchRoute() {
   const mySeq = ++routeSeq;
-  appCtx.isRouteStale = () => mySeq !== routeSeq;
+  const ctx = Object.create(appCtx);
+  ctx.isRouteStale = () => mySeq !== routeSeq;
+  clearTimeout(searchDebounce);
+  const focused = document.activeElement?.id === 'globalSearchInp';
+  const cursor = focused ? document.activeElement.selectionStart : 0;
   renderChrome();
-  const view = $('#view');
+  if (focused) {
+    const input = $('#globalSearchInp');
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(cursor, cursor);
+  }
+  const oldView = $('#view');
+  oldView.dispatchEvent(new Event('ws-leave'));
+  // 旧页的慢请求即使晚回来也只能落到已卸载的容器。
+  const view = oldView.cloneNode(false);
+  oldView.replaceWith(view);
   const { pathname, query } = currentRoute();
 
-  if (pathname === '/') {
+  const authorRoute = /^\/u\/([^/]+)$/.exec(pathname);
+  if (pathname === '/' || authorRoute) {
     await renderHome(view, {
+      author: authorRoute ? decodeURIComponent(authorRoute[1]) : '',
+      tag: query.get('tag') || '',
+      kind: query.get('kind') || '',
       section: query.get('section') || '',
       category: query.get('category') || '',
       spirit: query.get('spirit') || '',
       q: query.get('q') || '',
-      sort: query.get('sort') || 'updated',
+      sort: query.get('sort') || '',
       page: Math.max(1, Number(query.get('page')) || 1),
       hostStatus: appCtx.hostStatus,
     });
@@ -248,18 +285,18 @@ async function dispatchRoute() {
 
   const editMatch = /^\/w\/([^/]+)\/edit$/.exec(pathname);
   if (editMatch) {
-    await renderStudio(view, { editWorkId: decodeURIComponent(editMatch[1]), query });
+    await renderStudio(view, { capabilities: appCtx.hostStatus?.capabilities, editWorkId: decodeURIComponent(editMatch[1]), query });
     return;
   }
 
   const workMatch = /^\/w\/([^/]+)$/.exec(pathname);
   if (workMatch) {
-    await renderWork(view, decodeURIComponent(workMatch[1]), appCtx);
+    await renderWork(view, decodeURIComponent(workMatch[1]), ctx);
     return;
   }
 
   if (pathname === '/new' || pathname === '/publish') {
-    await renderStudio(view, { editWorkId: null, query });
+    await renderStudio(view, { capabilities: appCtx.hostStatus?.capabilities, editWorkId: null, query });
     return;
   }
 
@@ -274,7 +311,7 @@ async function dispatchRoute() {
   }
 
   if (pathname === '/imports') {
-    await renderImports(view, appCtx);
+    await renderImports(view, ctx);
     return;
   }
 
@@ -295,12 +332,16 @@ async function dispatchRoute() {
 }
 
 async function boot() {
-  await Promise.all([initAuth(), appCtx.refreshStats(), appCtx.refreshHostStatus()]);
-  onAuthChange(() => dispatchRoute());
-  onRouteChange(async () => {
-    await appCtx.refreshStats();
-    await dispatchRoute();
+  await Promise.all([initAuth(), currentRoute().pathname !== '/imports' && appCtx.refreshHostStatus()]);
+  // 发布台登录只更新账号信息，不能打断正在填写的表单。
+  onAuthChange(() => {
+    const path = currentRoute().pathname;
+    if (path === '/new' || path === '/publish' || path.endsWith('/edit')) {
+      renderChrome();
+      $('#view').dispatchEvent(new Event('ws-auth'));
+    } else dispatchRoute();
   });
+  onRouteChange(dispatchRoute);
   await dispatchRoute();
 }
 

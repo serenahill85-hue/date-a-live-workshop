@@ -1,6 +1,7 @@
 // 当前原版底卡的精灵立绘、头像、插画目录和世界书检索。
 import { $, $$, esc } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { isHidden, intimate } from '../lib/gallery.js';
 import { BUILTIN_AVATARS, BUILTIN_CGS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';
 
 export async function renderOriginal(container) {
@@ -18,6 +19,7 @@ export async function renderOriginal(container) {
 
   const draw = () => {
     const spirits = data.spirits || [];
+    const cgs = isHidden() ? BUILTIN_CGS.filter(c => !intimate(c)) : BUILTIN_CGS;
     const entries = (data.parts || []).filter(p => p.kind === 'entry');
 
     let bodyHtml = '';
@@ -73,7 +75,7 @@ export async function renderOriginal(container) {
     } else if (tab === 'cgs') {
       bodyHtml = `
         <div class="ws-list-rows">
-          ${BUILTIN_CGS.filter(c => !filterText || c.roleName.includes(filterText) || c.title.includes(filterText))
+          ${cgs.filter(c => !filterText || c.roleName.includes(filterText) || c.title.includes(filterText))
             .map(
               c => `
             <div class="ws-list-item">
@@ -116,7 +118,7 @@ export async function renderOriginal(container) {
           <div class="ws-tabs" role="tablist">
             <button type="button" data-orig-tab="spirits" class="${tab === 'spirits' ? 'is-active' : ''}">内置精灵 (${spirits.length})</button>
             <button type="button" data-orig-tab="avatars" class="${tab === 'avatars' ? 'is-active' : ''}">内置头像 (${BUILTIN_AVATARS.length})</button>
-            <button type="button" data-orig-tab="cgs" class="${tab === 'cgs' ? 'is-active' : ''}">插画槽位 (${BUILTIN_CGS.length})</button>
+            <button type="button" data-orig-tab="cgs" class="${tab === 'cgs' ? 'is-active' : ''}">插画槽位 (${cgs.length})</button>
             <button type="button" data-orig-tab="entries" class="${tab === 'entries' ? 'is-active' : ''}">世界书 (${entries.length})</button>
           </div>
           <input id="origFilterInput" class="ws-input" style="max-width:240px" placeholder="筛选名称…" value="${esc(filterText)}">
@@ -143,5 +145,6 @@ export async function renderOriginal(container) {
     });
   };
 
+  container.addEventListener('ws-visibility', draw);
   draw();
 }

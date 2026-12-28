@@ -1,4 +1,4 @@
-// 七种原子部件（spirit / save / avatar / cg / entry / regex / script）与六大浏览分区同源契约。
+// 发布台、服务端与卡内入口共用部件契约。
 import {
   BUILTIN_AVATARS,
   BUILTIN_CANON_NAMES,
@@ -15,8 +15,10 @@ import {
   REPLACE_ONLY_ENTRY_NAMES,
 } from './card-catalog.js';
 import { analyzeCode } from './codeflags.js';
+import { sharePreset } from './phone-preset-share.js';
 
-export const KINDS = ['spirit', 'save', 'avatar', 'cg', 'entry', 'regex', 'script'];
+export const KINDS = ['spirit', 'save', 'avatar', 'cg', 'entry', 'regex', 'script',
+  'standee', 'scene', 'audio', 'phone_preset', 'sticker', 'theme', 'story_pack'];
 export const OPS = ['add', 'replace', 'disable'];
 
 export const KIND_OPS = {
@@ -27,6 +29,14 @@ export const KIND_OPS = {
   entry: ['add', 'replace', 'disable'],
   regex: ['add', 'replace', 'disable'],
   script: ['add', 'replace', 'disable'],
+  // 图层由角色、地点或曲目等业务键覆盖，原版素材本身始终保留。
+  standee: ['add'],
+  scene: ['add'],
+  audio: ['add'],
+  phone_preset: ['add'],
+  sticker: ['add'],
+  theme: ['add'],
+  story_pack: ['add'],
 };
 
 export const KIND_LABEL = {
@@ -37,6 +47,13 @@ export const KIND_LABEL = {
   entry: '条目',
   regex: '正则',
   script: '脚本',
+  standee: '立绘与特写',
+  scene: '场景',
+  audio: '配乐与音效',
+  phone_preset: '手机预设',
+  sticker: '表情',
+  theme: '手机主题',
+  story_pack: '奇遇',
 };
 
 export const OP_LABEL = {
@@ -45,14 +62,14 @@ export const OP_LABEL = {
   disable: '停用',
 };
 
-export const SECTION_ORDER = ['spirit', 'save', 'art', 'worldbook', 'regex', 'script'];
+export const SECTION_ORDER = ['spirit', 'art', 'media', 'phone', 'save', 'worldbook'];
 export const SECTION_LABEL = {
   spirit: '角色',
-  save: '开局存档',
-  art: '图包',
-  worldbook: '世界书',
-  regex: '正则',
-  script: '脚本',
+  art: '立绘与图包',
+  media: '场景与音画',
+  phone: '小手机',
+  save: '开局与奇遇',
+  worldbook: '世界书与脚本',
 };
 
 export const KIND_SECTION = {
@@ -61,9 +78,19 @@ export const KIND_SECTION = {
   avatar: 'art',
   cg: 'art',
   entry: 'worldbook',
-  regex: 'regex',
-  script: 'script',
+  regex: 'worldbook',
+  script: 'worldbook',
+  standee: 'art',
+  scene: 'media',
+  audio: 'media',
+  phone_preset: 'phone',
+  sticker: 'phone',
+  theme: 'phone',
+  story_pack: 'save',
 };
+
+export const COMMON_TAGS = ['Gal立绘', '换装', '反转', '日常甜向', '战斗扩展', '小手机预设', '表情包', '奇遇', '多角色'];
+export const EXPRESSION_IDS = ['normal', 'smile', 'shy', 'angry', 'rage', 'sad', 'surprised', 'smug'];
 
 export const WB_CATEGORIES = ['角色与能力', '剧情', '地点与设定', '其他'];
 
@@ -131,8 +158,9 @@ export function categorizeEntry(name) {
 export function checkTargetGuard(kind, op, nameOrId, altName = '') {
   if (kind === 'entry') {
     const nm = String(nameOrId ?? '').trim();
-    if (PROTECTED_OPENING_ENTRY_NAMES.has(nm) || /^\[本局\]/.test(nm)) {
-      throw new PartError(`「${nm}」属于本局动态预留槽，工坊作品不能新增、替换或停用它`);
+    const reserved = [nm, String(altName ?? '').trim()].find(name => PROTECTED_OPENING_ENTRY_NAMES.has(name) || /^\[本局\]/.test(name));
+    if (reserved) {
+      throw new PartError(`「${reserved}」属于本局动态预留槽，工坊作品不能新增、替换或停用它`);
     }
     if (op === 'disable' && REPLACE_ONLY_ENTRY_NAMES.has(nm)) {
       throw new PartError(`「${nm}」由原卡按剧情路线动态开关，只允许替换正文，不能停用`);
@@ -219,7 +247,7 @@ export function normalizeSpirit(raw) {
   const aliases = noTemplateMacro(oneLine(raw.aliases ?? raw.别称 ?? '', 120), '别称');
 
   let avatar = '';
-  const rawAv = String(raw.avatar ?? raw.图 ?? '').trim();
+  const rawAv = String(raw.avatar ?? raw.图 ?? '').trim().replace(/^avatar:/, '');
   if (HASH64.test(rawAv.toLowerCase())) avatar = rawAv.toLowerCase();
   else if (/^preset:[a-z0-9_-]{1,64}$/i.test(rawAv)) avatar = rawAv;
 
@@ -523,7 +551,168 @@ export function normalizeScript(s) {
   };
 }
 
+// --- 8～14. 剧场、小手机与奇遇 ---
+const listOfNames = value => [...new Set((Array.isArray(value) ? value : String(value || '').split(/[,，、\n]/))
+  .map(item => oneLine(item, 80)).filter(Boolean))].slice(0, 40);
+const ratingOf = raw => CG_RATINGS.includes(raw.rating) ? raw.rating : 'safe';
+const assetId = (value, fallback) => {
+  const id = oneLine(value, 64).replace(/[^a-zA-Z0-9\u3400-\u9fff._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return id && !['.', '..', '__proto__', 'constructor', 'prototype'].includes(id) ? id : fallback;
+};
+function imageHash(value, label, optional = false) {
+  const s = String(value || '').trim().toLowerCase();
+  if (!s && optional) return '';
+  if (!HASH64.test(s)) throw new PartError(`${label}需要一张随包上传的图片`);
+  return s;
+}
+
+export function normalizeStandee(raw) {
+  const character = oneLine(raw.character ?? raw.roleName, 48);
+  if (!character) throw new PartError('请填写立绘所属角色');
+  const images = { normal: imageHash(raw.images?.normal || raw.normal || raw.image, '常态立绘或特写') };
+  for (const id of EXPRESSION_IDS.slice(1)) {
+    if (raw.images?.[id]) images[id] = imageHash(raw.images[id], '表情差分');
+  }
+  const width = int(raw.width, 1, 8192, 1024);
+  const height = int(raw.height, 1, 8192, 1536);
+  const head = raw.anchors?.head;
+  return {
+    character, outfit: oneLine(raw.outfit, 80), mode: raw.mode === 'cutin' ? 'cutin' : 'sprite', images,
+    width, height, anchors: {
+      head: [int(head?.[0], 0, width, Math.round(width / 2)), int(head?.[1], 0, height, Math.round(height * 0.16))],
+      facePx: int(raw.anchors?.facePx, 1, height, Math.max(1, Math.round(height * 0.16))),
+    },
+    triggers: listOfNames(raw.triggers), layout: raw.layout === 'banner' ? 'banner' : 'portrait', rating: ratingOf(raw),
+  };
+}
+
+export function normalizeScene(raw) {
+  const locationId = oneLine(raw.locationId, 80);
+  const name = noTemplateMacro(oneLine(raw.name || locationId, 80), '地点名');
+  if (!name) throw new PartError('请填写地点名或选择已有地点');
+  const day = imageHash(raw.day || raw.image, '日间背景');
+  const dusk = imageHash(raw.dusk, '黄昏背景', true);
+  const night = imageHash(raw.night, '夜晚背景', true);
+  return {
+    name, locationId, aliases: listOfNames(raw.aliases), locationType: oneLine(raw.locationType, 64),
+    atmosphere: noTemplateMacro(oneLine(raw.atmosphere, 240), '地点氛围'),
+    day, ...(dusk && { dusk }), ...(night && { night }), rating: ratingOf(raw),
+  };
+}
+
+export function normalizeAudio(raw) {
+  const kind = raw.kind === 'se' ? 'se' : 'bgm';
+  const name = oneLine(raw.name || raw.id, 80) || (kind === 'se' ? '剧情音效' : '剧场配乐');
+  const id = assetId(raw.id || name, kind);
+  if (String(raw.url ?? '').trim()) {
+    let url;
+    try { url = new URL(String(raw.url).trim()); } catch {}
+    if (!url || url.protocol !== 'https:' || url.username || url.password ||
+        [...url.searchParams.keys()].some(k => /^(?:api[-_]?key|access[-_]?token|token|key|password|authorization)$/i.test(k))) {
+      throw new PartError('音频外链须为不带账号、密钥或令牌的 HTTPS 直链');
+    }
+    return { id, name, kind, url: url.href };
+  }
+  const hash = String(raw.hash || '').toLowerCase();
+  const ext = String(raw.ext || '').replace(/^\./, '').toLowerCase();
+  if (!HASH64.test(hash) || !['ogg', 'opus', 'mp3'].includes(ext)) throw new PartError('请上传 OGG、Opus 或 MP3，或填写 HTTPS 音频直链');
+  return { id, name, kind, hash, ext };
+}
+
+export function normalizePhonePreset(raw) {
+  try {
+    const source = raw.preset?.preset ?? raw.preset ?? raw;
+    const name = oneLine(raw.name || source.sourceName, 80) || '手机预设';
+    return { name, preset: sharePreset({ ...source, sourceName: name }) };
+  } catch (err) {
+    throw new PartError(err.message);
+  }
+}
+
+export function normalizeSticker(raw) {
+  const image = imageHash(raw.image, '表情');
+  const name = noTemplateMacro(oneLine(raw.name, 64) || '自制表情', '表情名');
+  return {
+    id: assetId(raw.id, `sticker-${image.slice(0, 16)}`),
+    character: noTemplateMacro(oneLine(raw.character, 48), '所属角色'), name,
+    meaning: noTemplateMacro(oneLine(raw.meaning, 300), '表情含义') || name,
+    image, rating: ratingOf(raw),
+  };
+}
+
+export function normalizeTheme(raw) {
+  const home = imageHash(raw.home, '主屏壁纸', true);
+  const chat = imageHash(raw.chat, '聊天壁纸', true);
+  const accent = String(raw.accent ?? '').trim();
+  const mask = raw.mask == null || raw.mask === '' ? NaN : Number(raw.mask);
+  return {
+    name: oneLine(raw.name, 80) || '我的主题', mode: ['light', 'dark'].includes(raw.mode) ? raw.mode : 'auto',
+    ...(home && { home }), ...(chat && { chat }), mask: Number.isFinite(mask) ? Math.max(0, Math.min(1, mask)) : 0.5,
+    accent: /^#[\da-f]{6}$/i.test(accent) ? accent : '#9d8041', rating: ratingOf(raw),
+  };
+}
+
+export function normalizeStoryPack(raw) {
+  const row = {};
+  for (const field of ['title', 'location', 'character', 'stage', 'time', 'weather', 'setting', 'choices']) {
+    const value = ['setting', 'choices'].includes(field)
+      ? text(raw[field], 32_000, '奇遇正文').trim() : oneLine(raw[field], 120);
+    row[field] = noTemplateMacro(value, '奇遇设定');
+  }
+  row.title ||= oneLine(row.setting, 24) || '无题奇遇';
+  return row;
+}
+
+export function compileStoryEntry(data) {
+  const s = normalizeStoryPack(data);
+  const keys = listOfNames(s.location);
+  const characters = listOfNames(s.character);
+  const conditions = [s.location && '地点 ' + s.location, s.character && '人物 ' + s.character,
+    s.stage && '好感阶段至少为' + s.stage, s.time && '时间 ' + s.time, s.weather && '天气 ' + s.weather].filter(Boolean);
+  return normalizeEntry({
+    name: '[奇遇] ' + s.title,
+    strategy: {
+      keys: keys.length ? keys : characters.length ? characters : [s.title],
+      keys_secondary: { logic: 'and_any', keys: keys.length ? characters : [] },
+    },
+    content: [
+      '【奇遇·' + s.title + '】',
+      conditions.length && '仅在下列条件符合当前剧情时自然引入。' + conditions.join('，') + '。',
+      s.setting, s.choices && '可供参考的互动方向（玩家也可以另作选择）\n' + s.choices,
+    ].filter(Boolean).join('\n'),
+  });
+}
+
+/** 发布、在线下载与离线导入共用依赖清单。封面只在网页展示。 */
+export function partImageHashes(kind, data) {
+  if (!data) return [];
+  let hashes = [];
+  if (kind === 'spirit') hashes = [data.avatar];
+  if (kind === 'save') {
+    const d = data.draft || {};
+    hashes = [d.playerAvatar, d.playerSpirit?.avatar, ...(Array.isArray(d.customSpirits) ? d.customSpirits.map(sp => sp?.avatar) : [])];
+  }
+  if (['avatar', 'cg', 'sticker'].includes(kind)) hashes = [data.image];
+  if (kind === 'scene') hashes = [data.day, data.dusk, data.night];
+  if (kind === 'standee') hashes = EXPRESSION_IDS.map(id => data.images?.[id]);
+  if (kind === 'theme') hashes = [data.home, data.chat];
+  return [...new Set(hashes.map(v => String(v || '').replace(/^avatar:/, '')).filter(h => HASH64.test(h)))];
+}
+
+export function formatRegexDiff(data) {
+  const r = normalizeRegex(data);
+  return [
+    '查找 ' + r.find_regex, '替换为', r.replace_string,
+    '裁剪 ' + r.trim_strings.join(' / '),
+    '来源 ' + Object.keys(r.source).filter(key => r.source[key]).join(' / '),
+    '去向 ' + Object.keys(r.destination).filter(key => r.destination[key]).join(' / '),
+    '深度 ' + (r.min_depth ?? '不限') + ' 至 ' + (r.max_depth ?? '不限'),
+    (r.enabled ? '已启用' : '已停用') + (r.run_on_edit ? '，编辑时运行' : ''),
+  ].join('\n');
+}
+
 export function normalizePart(kind, data, idx = 0) {
+  if (!isObj(data)) throw new PartError('部件缺少可用的数据');
   switch (kind) {
     case 'spirit':
       return normalizeSpirit(data);
@@ -539,6 +728,13 @@ export function normalizePart(kind, data, idx = 0) {
       return normalizeRegex(data);
     case 'script':
       return normalizeScript(data);
+    case 'standee': return normalizeStandee(data);
+    case 'scene': return normalizeScene(data);
+    case 'audio': return normalizeAudio(data);
+    case 'phone_preset': return normalizePhonePreset(data);
+    case 'sticker': return normalizeSticker(data);
+    case 'theme': return normalizeTheme(data);
+    case 'story_pack': return normalizeStoryPack(data);
     default:
       throw new PartError(`未知的部件种类：${kind}`);
   }
@@ -549,6 +745,9 @@ export function partName(kind, data) {
   if (kind === 'save') return data.name;
   if (kind === 'avatar') return data.variant ? `${data.roleName}·${data.variant}` : data.roleName;
   if (kind === 'cg') return `${data.roleName} · ${data.title}`;
+  if (kind === 'standee') return [data.character, data.mode === 'cutin' ? '特写' : '立绘', data.outfit].filter(Boolean).join(' · ');
+  if (kind === 'story_pack') return data.title;
+  if (['scene', 'audio', 'phone_preset', 'sticker', 'theme'].includes(kind)) return data.name;
   if (kind === 'entry') return data.name;
   if (kind === 'regex') return data.script_name;
   if (kind === 'script') return data.name;
@@ -582,6 +781,13 @@ export function partBrief(kind, data) {
     };
   }
   if (kind === 'avatar') return { roleName: data.roleName, variant: data.variant, image: data.image };
+  if (kind === 'standee') return { character: data.character, outfit: data.outfit, mode: data.mode, image: data.images.normal, rating: data.rating };
+  if (kind === 'scene') return { image: data.day, locationType: data.locationType, rating: data.rating };
+  if (kind === 'audio') return { kind: data.kind, id: data.id, remote: !!data.url };
+  if (kind === 'phone_preset') return { prompts: data.preset.prompts.length };
+  if (kind === 'sticker') return { character: data.character, image: data.image, meaning: data.meaning, rating: data.rating };
+  if (kind === 'theme') return { image: data.home || data.chat, accent: data.accent, rating: data.rating };
+  if (kind === 'story_pack') return { location: data.location, character: data.character, stage: data.stage, excerpt: data.setting.slice(0, 140) };
   if (kind === 'cg') {
     return {
       roleName: data.roleName,
@@ -672,9 +878,8 @@ export function resolveWorkSections(parts) {
 export function resolveAutoCover(parts = [], title = '') {
   for (const p of parts) {
     const d = p.data || p.brief || {};
-    if (p.kind === 'cg' && HASH64.test(String(d.image || ''))) return `/api/images/${d.image}.webp`;
-    if (p.kind === 'spirit' && HASH64.test(String(d.avatar || ''))) return `/api/images/${d.avatar}.webp`;
-    if (p.kind === 'avatar' && HASH64.test(String(d.image || ''))) return `/api/images/${d.image}.webp`;
+    const image = d.image || partImageHashes(p.kind, d)[0];
+    if (HASH64.test(String(image || ''))) return `/api/images/${image}.webp`;
   }
   const blob = `${title} ${parts.map(p => `${p.name || ''} ${p.target_name || ''}`).join(' ')}`;
   for (const sp of BUILTIN_SPIRITS) {

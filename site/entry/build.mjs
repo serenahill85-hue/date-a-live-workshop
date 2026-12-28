@@ -2,7 +2,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRY_SCRIPT_ID, ENTRY_SCRIPT_NAME } from '../shared/card-catalog.js';
+import { createHash } from 'node:crypto';
+import { entryFromWorldInfo, regexFromTavern } from '../shared/formats.js';
+import { workHashInput } from '../shared/parts.js';
+import { PROTECTED_OPENING_UIDS, ENTRY_SCRIPT_ID, ENTRY_SCRIPT_NAME } from '../shared/card-catalog.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const siteRoot = resolve(__dirname, '..');
@@ -11,7 +14,18 @@ function moduleVarName(relPath) {
   return `m_${relPath.replace(/\.m?js$/, '').replace(/[^A-Za-z0-9]+/g, '_')}`;
 }
 
-export function bundleEntryCode(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790') {
+// 只带每个原件的指纹。发布台提取无需上传主书，也不用把整份原文再塞进入口。
+function sourceFingerprints(source) {
+  if (!source) return null;
+  const rows = Object.values(source.book.entries).filter(e => !PROTECTED_OPENING_UIDS.has(e.uid));
+  const hash = (kind, data) => createHash('sha256').update(workHashInput(kind, data)).digest('hex');
+  return {
+    entry: Object.fromEntries(rows.map(entryFromWorldInfo).map(row=>[row.name,hash('entry',row)])),
+    regex: Object.fromEntries(source.regexes.map(regexFromTavern).map(row=>[row.id,hash('regex',row)])),
+  };
+}
+
+export function bundleEntryCode(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790', source) {
   const visited = new Set();
   const ordered = [];
 
@@ -67,6 +81,7 @@ export function bundleEntryCode(siteOrigin = process.env.PUBLIC_ORIGIN || 'http:
     '(function () {',
     '  "use strict";',
     `  const __DAL_WORKSHOP_SITE_ORIGIN__ = ${JSON.stringify(cleanOrigin)};`,
+    '  const __DAL_WORKSHOP_BASE__ = ' + JSON.stringify(sourceFingerprints(source)) + ';',
     ...chunks,
     '  try {',
     `    ${mainVar}.startWorkshopEntry(typeof window !== "undefined" ? window : globalThis);`,
@@ -81,8 +96,8 @@ export function bundleEntryCode(siteOrigin = process.env.PUBLIC_ORIGIN || 'http:
   return content;
 }
 
-export function buildEntryScriptObject(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790') {
-  const content = bundleEntryCode(siteOrigin);
+export function buildEntryScriptObject(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790', source) {
+  const content = bundleEntryCode(siteOrigin, source);
   return {
     type: 'script',
     enabled: true,

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 全仓跟踪文件隐私与大体积产物扫描器
+// 跟踪文件和本地新增源码隐私与大体积产物扫描器
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -13,7 +13,7 @@ const SECRET_PATTERNS = [
   { name: 'Hardcoded ID_HASH_KEY Value', re: /ID_HASH_KEY\s*=\s*['"]?[A-Za-z0-9+/=_-]{24,}/ },
 ];
 
-const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: ROOT, encoding: 'utf8' })
   .split('\0')
   .filter(Boolean);
 
@@ -47,4 +47,4 @@ if (issues.length > 0) {
   console.error('[check-secrets] 发现红线问题：\n' + issues.map(x => `  - ${x}`).join('\n'));
   process.exit(1);
 }
-console.log(`[check-secrets] 通过（已扫描 ${files.length} 个跟踪文件，零密钥泄露、零超限大卡）。`);
+console.log(`[check-secrets] 通过（已扫描 ${files.length} 个待交付文件，零密钥泄露、零超限大卡）。`);

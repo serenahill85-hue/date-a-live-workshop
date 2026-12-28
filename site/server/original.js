@@ -2,6 +2,7 @@
 import baselines from './v19-baselines.json' with { type: 'json' };
 import { BUILTIN_AVATARS, BUILTIN_CGS, ENTRY_SCRIPT_ID, PROTECTED_OPENING_ENTRY_NAMES, PROTECTED_OPENING_UIDS } from '../shared/card-catalog.js';
 import { analyzeCode } from '../shared/codeflags.js';
+import { originalPartsIndex } from '../shared/compare.js';
 import { avatarKey, categorizeEntry, hashInput, partName, workHashInput } from '../shared/parts.js';
 import { tx } from './db.js';
 import { allCardScripts, partsFromCard } from './formats.js';
@@ -611,13 +612,7 @@ export function originalIndex(db, originalId) {
     .prepare('SELECT id, kind, key, alt_key, name, category, ord, enabled, data, hash, size, code_flag FROM original_parts WHERE original_id = ? ORDER BY kind, ord')
     .all(originalId)
     .map(r => ({ ...r, enabled: !!r.enabled, data: JSON.parse(r.data) }));
-  const byKey = new Map();
-  const byAlt = new Map();
-  for (const r of rows) {
-    byKey.set(`${r.kind}:${r.key}`, r);
-    if (r.alt_key != null && !byAlt.has(`${r.kind}:${r.alt_key}`)) byAlt.set(`${r.kind}:${r.alt_key}`, r);
-  }
-  const index = { originalId, rows, byKey, byAlt };
+  const index = { originalId, ...originalPartsIndex(rows) };
   indexCache.set(originalId, index);
   if (indexCache.size > 6) indexCache.delete(indexCache.keys().next().value);
   return index;

@@ -27,9 +27,10 @@ function requestId() {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function isHostReply(event) {
+function isHostReply(event, back = false) {
   if (!expectedHostOrigin || !event.source || event.source === window) return false;
-  if (customSchemeHost) {
+  // 无法判定来源的原生壳消息只信任父窗口。可验证来源时也兼容它的直属脚本窗口。
+  if (customSchemeHost && (!back || event.origin === 'null')) {
     return event.source === window.parent && (event.origin === expectedHostOrigin || event.origin === 'null');
   }
   if (event.origin !== expectedHostOrigin) return false;
@@ -44,9 +45,28 @@ function isHostReply(event) {
 
 if (embedded && window.parent && window.parent !== window) {
   window.addEventListener('message', e => {
+    if (e.data?.ns === 'dal-workshop' && e.data.dir === 'back' && isHostReply(e, true)) {
+      const dialog = document.querySelector('dialog[open]');
+      if (dialog?.requestClose) dialog.requestClose();
+      else dialog?.close();
+      return;
+    }
     const receive = pending.get(e.data?.id);
     if (receive && isHostReply(e)) receive(e.data);
   });
+  if (typeof document !== 'undefined' && typeof MutationObserver === 'function') {
+    const dialog = document.getElementById('loginDialog');
+    if (dialog) {
+      new MutationObserver(() => {
+        callHost('dialogState', { open: dialog.open }, 2500).catch(() => {});
+      }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+    }
+    window.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat || dialog?.open) return;
+      event.preventDefault();
+      callHost('close', {}, 2000).catch(() => {});
+    });
+  }
 }
 
 export function callHost(action, payload = {}, timeoutMs = 45_000, recoverFromStatus = null) {

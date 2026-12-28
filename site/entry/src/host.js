@@ -172,6 +172,18 @@ export function createStHost(scriptOrHostWin = globalThis) {
     return path;
   }
 
+  async function uploadUserAudio(hash, ext, base64Data) {
+    if (!/^[a-f0-9]{64}$/.test(hash) || !['ogg', 'opus', 'mp3'].includes(ext)) throw new Error('音频文件名无效');
+    const res = await win.fetch(resolveEndpointUrl('/api/files/upload'), {
+      method: 'POST',
+      headers: { ...getRequestHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'dal-workshop-' + hash + '.' + ext, data: base64Data }),
+    });
+    if (!res.ok) throw new Error('写入酒馆本地音频失败 (' + res.status + ')');
+    const saved = await res.json();
+    if (!saved?.path) throw new Error('未能确认音频文件已保存。');
+  }
+
   function readGlobalVar(key, fallback = null) {
     try {
       const getVars = api('getVariables');
@@ -372,6 +384,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
     isTauri,
     fetchJson,
     uploadUserImage,
+    uploadUserAudio,
     readGlobalVar,
     writeGlobalVar,
     getCharBookNames,

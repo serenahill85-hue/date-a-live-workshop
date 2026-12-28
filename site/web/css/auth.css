@@ -1,0 +1,32 @@
+/* 账户操作沿用画廊对话框、日夜色和按钮。 */
+#loginDialog { max-height: calc(100dvh - 24px); overflow: auto; }
+.ws-auth, .ws-auth form { display: grid; gap: 12px; min-width: 0; }
+.ws-auth header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-auth h2 { font: 600 20px/1.4 var(--serif); margin: 0; }
+.ws-auth p, .ws-auth [role=status] { margin: 0; color: var(--ink-2); font-size: 13px; }
+.ws-auth [role=alert] { color: var(--danger); }
+.ws-auth [role=alert]:empty, .ws-auth [role=status]:empty { display: none; }
+.ws-auth .btn { white-space: normal; min-height: 40px; height: auto; padding: 7px 10px; }
+.ws-auth .btn.icon-only { min-width: 40px; }
+.ws-auth .btn svg { width: 16px; height: 16px; }
+.ws-auth .ws-field { color: var(--ink-2); font-size: 13px; }
+.ws-auth input { font-size: 16px; min-width: 0; }
+.ws-auth .ws-auth-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.ws-auth .ws-auth-buttons .btn { flex: 1 1 auto; }
+#creatorCode {
+  font: 600 18px/1.75 var(--mono);
+  text-align: center;
+  letter-spacing: .045em;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 1px solid var(--line-accent);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--ink-1);
+  user-select: all;
+  -webkit-user-select: all;
+}
+@media (max-width: 520px) {
+  #loginDialog { padding: 16px; }
+  .ws-auth .btn { min-height: 44px; }
+}

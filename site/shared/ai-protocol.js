@@ -1,9 +1,43 @@
 // 面向 AI 智能体（AX）与创作者（DX）的机器契约与一键生成协议。
 import { BUILTIN_CANON_NAMES, PROTECTED_OPENING_ENTRY_NAMES } from './card-catalog.js';
-import { CG_RATINGS, POWER_TIERS, ROMANCE_STAGES, INVERSE_TIERS } from './parts.js';
+import { CG_RATINGS, POWER_TIERS, ROMANCE_STAGES, INVERSE_TIERS, KIND_OPS, KIND_SECTION, SECTION_LABEL,
+  COMMON_TAGS, EXPRESSION_IDS } from './parts.js';
 
 export const WORKSHOP_SCHEMA = {
   schema: 'date-a-live-workshop/v1',
+  kindOps: KIND_OPS,
+  sections: SECTION_LABEL,
+  kindSection: KIND_SECTION,
+  commonTags: COMMON_TAGS,
+  bundle: {
+    work: { id: '作品标识', title: '作品标题', version: 1 },
+    parts: [{ kind: '种类', op: 'add', ord: 0, data: '对应部件的字段' }],
+    images: 'WebP 的 SHA-256 映射到裸 Base64，作品封面不随包',
+    audio: '音频的 SHA-256 映射到裸 Base64，外链不随包',
+  },
+  data: {
+    standee: {
+      character: '角色全名', outfit: '装束关键词（可选）', mode: ['sprite', 'cutin'],
+      images: { normal: 'WebP 哈希', optional: EXPRESSION_IDS.slice(1) },
+      width: '原图宽度', height: '原图高度', anchors: { head: ['双眼中心横坐标像素', '双眼中心纵坐标像素'], facePx: '脸部高度像素' },
+      triggers: ['招式或能力关键词'], layout: ['portrait', 'banner'],
+    },
+    scene: {
+      name: '地点名称', locationId: '可选的原地点编号', aliases: ['别名'], locationType: '场景分类',
+      atmosphere: '氛围', day: 'WebP 哈希', dusk: '可选 WebP 哈希', night: '可选 WebP 哈希',
+    },
+    audio: {
+      id: '曲目名或已有槽位', name: '显示名称', kind: ['bgm', 'se'], url: 'HTTPS 音频直链，与本地文件二选一',
+      hash: '本地文件的 SHA-256，单文件不超过 3 MB', ext: ['ogg', 'opus', 'mp3'],
+    },
+    phone_preset: { name: '手机预设名称', preset: '只包含小手机提示词及格式设置，不含任何连接属性' },
+    sticker: { id: '表情标识', character: '所属角色（可选）', name: '表情名', meaning: '使用语境', image: 'WebP 哈希' },
+    theme: { name: '主题名', mode: ['auto', 'light', 'dark'], home: '主屏 WebP 哈希', chat: '聊天 WebP 哈希', mask: '0～1', accent: '#9d8041' },
+    story_pack: {
+      title: '奇遇标题', location: '触发地点', character: '角色', stage: '好感阶段', time: '时间',
+      weather: '天气', setting: '事件设定', choices: '可自由发挥的互动方向，用换行分隔',
+    },
+  },
   spiritPack: {
     format: '约战精灵包',
     version: 1,
@@ -42,6 +76,15 @@ export const WORKSHOP_SCHEMA = {
 };
 
 export function buildAiPrompt(topic = 'spirit', idea = '') {
+  if (topic === 'story_pack') {
+    return [
+      '请为《约会大作战》工坊创作一则开放式奇遇。只输出一个 JSON 对象，保留以下键并替换示例值。',
+      JSON.stringify({ kind: 'story_pack', op: 'add', data: WORKSHOP_SCHEMA.data.story_pack }),
+      '地点或角色留空时按另一项触发。好感、天气和时间不限定时留空，不替玩家作决定。',
+      WORKSHOP_SCHEMA.constraints.noTemplateMacros,
+      idea.trim(),
+    ].filter(Boolean).join('\n');
+  }
   if (topic === 'spirit') {
     return [
       '请为《约会大作战》SillyTavern 角色卡创意工坊设计一位原创精灵，严格输出单个 JSON 代码块，不要附加解释文字。',

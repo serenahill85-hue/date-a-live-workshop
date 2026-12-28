@@ -1,13 +1,16 @@
-// 发布与版本更新工作台：三大极简入口（角色建档[支持附带世界书条目] / 图包裁切上传 / 智能文件拆包[支持单条目 JSON]），全入口支持独立高清封面海报。
+// 发布与版本更新工作台。角色、图包、组合共用草稿、试装和发布流程。
 import { $, $$, esc, icon, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { authState, ensureAuth } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
-import { uploadImageFile } from '../lib/image-webp.js';
+import { studioMedia, normalizeSubmission } from '../lib/studio-media.js';
+import { studioDrafts } from '../lib/studio-draft.js';
+import { localFileParser } from '../lib/studio-file.js';
+import { editableKinds, createPart, partEditor, bindPartEditors, audioOptions } from './part-editor.js';
 import { buildHref, navigate } from '../lib/router.js';
 import { renderSpiritDossier } from './work.js';
 import { BUILTIN_AVATARS, BUILTIN_SPIRITS } from '/shared/card-catalog.js';
-import { KIND_LABEL, OP_LABEL, POWER_TIERS, ROMANCE_STAGES, INVERSE_FIELDS, INVERSE_TIERS, normalizeInverse } from '/shared/parts.js';
+import { COMMON_TAGS, KIND_LABEL, partName, OP_LABEL, POWER_TIERS, ROMANCE_STAGES, INVERSE_FIELDS, INVERSE_TIERS, normalizeInverse } from '/shared/parts.js';
 import { buildAiPrompt } from '/shared/ai-protocol.js';
 
 const INVERSE_INPUTS = [...Object.keys(INVERSE_FIELDS), 'startForm', 'inversePowerTier'];
@@ -119,7 +122,7 @@ function autoFillSpiritFromEntry(spiritForm, entry) {
   return changed;
 }
 
-export async function renderStudio(container, { editWorkId = null, query }) {
+export async function renderStudio(container, { editWorkId = null, query, capabilities = {} }) {
   let existingWork = null;
   if (editWorkId) {
     try {
@@ -130,6 +133,13 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     }
   }
 
+  if (!container.isConnected) return;
+  const media = studioMedia();
+  const uploadImageFile = media.addImage;
+  const parseUploadedJsonFile = localFileParser(media);
+  const local = embedded && capabilities?.local;
+  let trialId = 'local:' + [...crypto.getRandomValues(new Uint8Array(12))].map(n => n.toString(16).padStart(2, '0')).join('');
+  let trialInstalled = false;
   let activeTab = query.get('tab') || (existingWork ? inferTabFromWork(existingWork) : 'spirit');
   if (!['spirit', 'art', 'file'].includes(activeTab)) activeTab = 'spirit';
 
@@ -173,6 +183,9 @@ export async function renderStudio(container, { editWorkId = null, query }) {
   let wbMode = 'merge';
   let bookName = '';
   let changelog = '';
+  let tags = existingWork?.tags || [];
+  let collect;
+  let editing = false;
 
   // 若是更新已有作品，预填现有数据
   if (existingWork) {
@@ -207,11 +220,11 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         }));
     } else if (existingWork.parts.every(p => p.kind === 'avatar' || p.kind === 'cg')) {
       artItems = existingWork.parts.map(p => ({
+        ...p.data,
         kind: p.kind,
+        subKind: p.data.kind,
         op: p.op,
         targetKey: p.targetKey,
-        ...p.data,
-        previewUrl: `/api/images/${p.data.image}.webp`,
       }));
     } else {
       const incomingAvatars = existingWork.parts.filter(p => p.kind === 'avatar' && p.data?.image);
@@ -239,7 +252,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
               roleName: hitAv.data.roleName,
               variant: hitAv.data.variant || '工坊',
               image: hitAv.data.image,
-              previewUrl: `/api/images/${hitAv.data.image}.webp`,
             };
           }
         }
@@ -255,17 +267,141 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           target_key: av.targetKey,
           target_alt: av.targetAlt,
           data: { ...av.data },
-          previewUrl: `/api/images/${av.data.image}.webp`,
         });
       }
     }
   }
 
-  // 检查是否从角色卡开场页一键带草稿跳转（?from=card-spirit 或 ?from=card-save）
+  // 不保存宿主状态、登录信息、临时文件地址和选择框里未交付的本地文件。
+  const snapshot = () => ({
+    trialId, trialInstalled, activeTab, customCover, spiritForm, spiritEntries, spiritDetailsOpen, inverseOpen,
+    touched:[...touched], artItems, artTitle, artSummary, artUploadKind, parsedParts, fileTitle, fileSummary,
+    fileIntro, wbMode, bookName, changelog, tags,
+  });
+  const drafts = studioDrafts(container, editWorkId, media, snapshot);
+  let available = drafts.list();
+  let incomingReady = false;
+  const titleOf = s => s.activeTab === 'spirit' ? s.spiritForm.name : s.activeTab === 'art' ? s.artTitle : s.fileTitle;
+  function renderDraftActions() {
+    const hint = `<span class="ws-muted" id="draftStatus" role="status">${editing ? '已存本机' : '草稿仅保存在本机'}</span>`;
+    if (!available.length) return hint;
+    const label = doc => `${titleOf(doc.state) || '未命名'} · ${new Date(doc.at).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' })}`;
+    return `<div class="ws-actions">
+      ${available.length > 1
+        ? `<select class="ws-select ws-filter" id="draftChoice" aria-label="本地草稿">${available.map((doc,i) => `<option value="${i}">${esc(label(doc))}</option>`).join('')}</select>`
+        : `<span class="ws-muted">${esc(label(available[0]))}</span>`}
+      <button class="btn" type="button" id="btnRestoreDraft">恢复草稿</button>
+      <button class="btn" type="button" id="btnClearDraft">清空草稿</button>
+    </div>`;
+  }
+  function bindDraftActions() {
+    const choice = () => available[Number($('#draftChoice', container)?.value || 0)];
+    $('#btnRestoreDraft', container)?.addEventListener('click', async () => {
+      const doc = choice();
+      try {
+        const state = await drafts.restore(doc);
+        if (!container.isConnected) return;
+        ({ trialId, trialInstalled, activeTab, customCover, spiritEntries, spiritDetailsOpen, inverseOpen,
+          artItems, artTitle, artSummary, artUploadKind, parsedParts, fileTitle, fileSummary, fileIntro,
+          wbMode, bookName, changelog, tags } = state);
+        Object.assign(spiritForm, state.spiritForm);
+        touched.clear();
+        for (const k of state.touched || []) touched.add(k);
+        available = drafts.list().filter(item => item.state.trialId !== trialId);
+        editing = true;
+        draw(false);
+        toast('已恢复本机草稿');
+      } catch { toast('未能读取这份草稿', 'error'); }
+    });
+    $('#btnClearDraft', container)?.addEventListener('click', () => {
+      const doc = choice();
+      drafts.clear(doc.state.trialId);
+      available = available.filter(item => item !== doc);
+      draw(false);
+      toast('已清空所选草稿');
+    });
+  }
+
+  function appendParts(rows) {
+    for (const p of rows) {
+      parsedParts.push({ ...p, checked:p.selected !== false, expanded:editableKinds.includes(p.kind) && rows.length === 1 });
+    }
+    if (!fileTitle) fileTitle = rows[0]?.name || '';
+    activeTab = 'file';
+  }
+
+  async function fillCardParts(incoming) {
+    const { parts } = normalizeSubmission({ parts:incoming.parts });
+    await media.hydrate({ parts, images:incoming.images, audio:incoming.audio }, { fromCard:true });
+    appendParts(parts);
+  }
+
+  function bindExtract() {
+    const btn = $('#btnExtractCard', container);
+    if (!btn) return;
+    const box = $('#extraction', container);
+    btn.onclick = async () => {
+      if (!box.hidden) {
+        box.hidden = true;
+        btn.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const { items, bookName } = await callHost('extractList');
+        if (!items.length) return toast('没有找到可提取的自制内容');
+        box.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        box.innerHTML = `<div class="ws-parts-box">
+          <div class="ws-parts-bar">只读取你选中的内容，正式发布时才会上传。</div>
+          <div class="ws-pick-list">
+            ${items.map((part, i) => `<label class="ws-tick">
+              <input type="checkbox" data-extract-index="${i}">
+              <span class="ws-part-tag">${esc(KIND_LABEL[part.kind] || part.kind)}</span>
+              <span>${esc(part.name)}${part.op === 'replace' ? ' · 手改' : ''}</span>
+            </label>`).join('')}
+          </div>
+          <div class="ws-parts-bar">
+            <span class="ws-muted">共 ${items.length} 项</span>
+            <button type="button" class="btn primary" id="btnLoadSelected">装入组合</button>
+          </div>
+        </div>`;
+        const add = $('#btnLoadSelected', box);
+        add.onclick = async () => {
+          const ids = $$('[data-extract-index]:checked', box).map(input => items[Number(input.dataset.extractIndex)].id);
+          if (!ids.length) return toast('请先勾选要装入的内容');
+          add.disabled = true;
+          try {
+            const result = await callHost('extractParts', { ids, bookName });
+            await fillCardParts(result);
+            draw();
+            toast(`已装入 ${result.parts.length} 个部件`);
+          } catch (err) { toast(err.message, 'error'); }
+          finally { add.disabled = false; }
+        };
+      } catch (err) { toast(err.message, 'error'); }
+      finally { btn.disabled = false; }
+    };
+  }
+
+  // 开场创作和手机直送都从可信宿主读取，不在网址传稿。
   const fromCard = query.get('from') || '';
+  let incomingError = '';
   if (!existingWork && fromCard) {
-    const incoming = await pullIncomingCardDraft();
-    if (incoming?.type === 'spirit' && incoming.spirit) {
+    let incoming;
+    try {
+      incoming = await pullIncomingCardDraft();
+      if (!incoming && !available.length) incomingError = '未收到草稿。请回到原来的页面，重新选择「发布到工坊」。';
+    } catch (err) {
+      incomingError = '未能读取草稿。' + err.message + ' 请确认原图仍可读取，再从卡内重新分享。';
+    }
+    if (incoming?.type === 'parts' && incoming.parts?.length) {
+      try {
+        await fillCardParts(incoming);
+        incomingReady = true;
+      } catch (err) { incomingError = '未能载入草稿。' + err.message; }
+    } else if (incoming?.type === 'spirit' && incoming.spirit) {
+      incomingReady = true;
       activeTab = 'spirit';
       const s = incoming.spirit;
       Object.assign(spiritForm, {
@@ -285,6 +421,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         limit: s.limit || '',
       });
     } else if (incoming?.type === 'save' && incoming.save) {
+      incomingReady = true;
       activeTab = 'file';
       fileTitle = incoming.save.name || '自定义开局存档';
       parsedParts = [
@@ -307,7 +444,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           <div class="ws-cover-thumb-box ${customCover ? 'has-img' : ''}">
             ${
               customCover
-                ? `<img src="${esc(customCover)}" alt="封面海报预览">`
+                ? `<img src="${esc(media.image(customCover))}" alt="封面海报预览">`
                 : `<span>未传海报（默认配原画）</span>`
             }
           </div>
@@ -329,15 +466,13 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     $('[data-cover-file]', root)?.addEventListener('change', async e => {
       const file = e.target.files?.[0];
       if (!file) return;
-      const user = await ensureAuth();
-      if (!user) return;
       try {
         const uploaded = await uploadImageFile(file, 'cover');
-        customCover = uploaded.url;
+        customCover = uploaded.hash;
         if (onAfterCoverUpload) {
           await onAfterCoverUpload(file, uploaded);
         }
-        toast(`高清封面海报已上传（${uploaded.width}×${uploaded.height}）`);
+        toast(`已在本机准备封面海报（${uploaded.width}×${uploaded.height}）`);
         draw();
       } catch (err) {
         toast(err.message, 'error');
@@ -350,23 +485,122 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     });
   }
 
-  async function parseUploadedJsonFile(file) {
-    const buf = await file.arrayBuffer();
-    return api('/api/parse', {
-      method: 'POST',
-      body: buf,
-      rawBody: true,
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'X-Filename': encodeURIComponent(file.name),
-      },
-    });
+
+  function actionBar(label, id = '', disabled = false) {
+    const choices = [...new Set([...COMMON_TAGS, ...tags])];
+    return `<div class="ws-publish-foot">
+      <div class="ws-actions" id="studioTags">
+        <span class="ws-muted">作品标签</span>
+        ${choices.map((tag,i) => `<button type="button" class="ws-chip ${tags.includes(tag) ? 'is-active' : ''}"
+          data-studio-tag="${i}" aria-pressed="${tags.includes(tag)}">${esc(tag)}</button>`).join('')}
+        <input class="ws-input" id="customTag" maxlength="20" placeholder="自定义标签" aria-label="自定义标签">
+        <button type="button" class="btn" id="btnAddTag">添加</button>
+      </div>
+      ${existingWork ? `<label class="ws-field">更新说明
+          <input class="ws-input" id="logMessage" maxlength="200" value="${esc(changelog)}">
+        </label>` : ''}
+      <div class="ws-actions ws-publish-actions">
+        ${activeTab !== 'file' ? `<button type="button" class="btn" id="btnToMix" ${disabled ? 'disabled' : ''}>加入组合</button>` : ''}
+        ${local ? `<button type="button" class="btn" id="btnTrialWork" ${disabled ? 'disabled' : ''}>
+          ${trialInstalled ? '更新本地试装' : '本地试装到当前卡'}
+        </button>${trialInstalled ? '<button type="button" class="btn" id="btnUndoTrial">卸载试装</button>' : ''}` : ''}
+        <button type="${id ? 'button' : 'submit'}" class="btn primary" id="${id || 'btnPublishSpirit'}" ${disabled ? 'disabled' : ''}>
+          ${existingWork ? `发布 v${existingWork.version + 1} 更新` : esc(label)}
+        </button>
+      </div>
+      ${local ? '<div class="ws-muted">试装仅在本机生效，可随时从「已导入」卸载。正式发布后其他玩家才能看到。</div>' : ''}
+    </div>`;
   }
 
-  const draw = () => {
+  function bindActions() {
+    $('#logMessage',container)?.addEventListener('input', e => { changelog = e.target.value; });
+    for (const btn of $$('[data-studio-tag]',container)) btn.onclick = () => {
+      const tag = btn.textContent;
+      if (tags.includes(tag)) tags = tags.filter(t => t !== tag);
+      else tags.push(tag);
+      btn.setAttribute('aria-pressed', String(tags.includes(tag)));
+      btn.classList.toggle('is-active', tags.includes(tag));
+      drafts.queue();
+    };
+    const input = $('#customTag',container);
+    const add = () => {
+      const val = input?.value.trim();
+      if (val && !tags.includes(val)) {
+        tags.push(val);
+        draw();
+      }
+    };
+    $('#btnAddTag',container)?.addEventListener('click', add);
+    input?.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); }
+    });
+    $('#btnToMix', container)?.addEventListener('click', () => perform('mix'));
+    $('#btnTrialWork', container)?.addEventListener('click', () => perform('trial'));
+    $('#btnUndoTrial', container)?.addEventListener('click', () => perform('remove'));
+    $('#btnPublishArt', container)?.addEventListener('click', () => perform('publish'));
+    $('#btnPublishFile', container)?.addEventListener('click', () => perform('publish'));
+  }
+
+  let busy = false;
+  async function perform(action) {
+    if (busy) return;
+    busy = true;
+    const controls = $$('.ws-publish-actions button:not([disabled])', container);
+    controls.forEach(ctrl => { ctrl.disabled = true; });
+    try {
+      if (action === 'remove') {
+        const result = await callHost('uninstallWork', { workId:trialId });
+        if (!result?.cancelled) {
+          trialInstalled = false;
+          draw();
+          toast('已卸载试装，保留当前草稿');
+        }
+        return;
+      }
+      const data = collect();
+      if (!data) return;
+      const custom = $('#customTag', container)?.value.trim();
+      if (custom && !tags.includes(custom)) tags.push(custom);
+      const payload = normalizeSubmission({ ...data, tags, changelog });
+      if (action === 'mix') {
+        if (!fileTitle) fileTitle = payload.title;
+        if (!fileSummary) fileSummary = payload.summary;
+        appendParts(payload.parts);
+        draw();
+        toast('已装入组合，可继续添加部件');
+        return;
+      }
+      if (action === 'trial') {
+        const bundle = await media.bundleForTrial(payload, trialId);
+        const result = await callHost('trialWork', { bundle });
+        if (!result?.cancelled) {
+          trialInstalled = true;
+          draw();
+          toast('已试装到当前卡。可关闭工坊查看效果');
+        }
+        return;
+      }
+      if (!await ensureAuth()) return;
+      const ready = await media.uploadSelected(payload);
+      const endpoint = existingWork ? `/api/works/${encodeURIComponent(existingWork.id)}/versions` : '/api/works';
+      const res = await api(endpoint, { method:'POST', body:ready });
+      drafts.clear(trialId);
+      toast(existingWork ? `已更新至 v${existingWork.version + 1}` : '发布成功');
+      if (container.isConnected) navigate(`/w/${encodeURIComponent(existingWork?.id || res.id)}`);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      busy = false;
+      controls.forEach(ctrl => { ctrl.disabled = false; });
+    }
+  }
+
+  const draw = (save = true) => {
+    if (!container.isConnected) return;
+    if (save) drafts.queue();
     const loggedInHint = authState.user
       ? `<span style="font-size:12.5px;color:var(--ink-3)">单次上限 ${authState.user.maxUploadMb || 20} MB</span>`
-      : `<button type="button" class="btn" id="btnStudioLogin">先登录再发布</button>`;
+      : `<button type="button" class="btn" id="btnStudioLogin">登录创作者账号</button>`;
 
     container.innerHTML = `
       <div class="ws-studio">
@@ -377,11 +611,18 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           ${loggedInHint}
         </div>
 
+        <div class="ws-actions ws-draft-tools">
+          ${renderDraftActions()}
+          ${embedded && capabilities?.extract ? '<button type="button" class="btn" id="btnExtractCard" aria-expanded="false">从当前卡提取</button>' : ''}
+        </div>
+        ${incomingError ? `<div class="ws-notice warn" role="alert">${esc(incomingError)}</div>` : ''}
+        <div id="extraction" hidden></div>
+
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
           <div class="ws-tabs" role="tablist">
-            <button type="button" data-st-tab="spirit" class="${activeTab === 'spirit' ? 'is-active' : ''}">新建角色（可带条目）</button>
-            <button type="button" data-st-tab="art" class="${activeTab === 'art' ? 'is-active' : ''}">上传图包</button>
-            <button type="button" data-st-tab="file" class="${activeTab === 'file' ? 'is-active' : ''}">导入世界书 / 文件</button>
+            <button type="button" data-st-tab="spirit" class="${activeTab === 'spirit' ? 'is-active' : ''}">角色</button>
+            <button type="button" data-st-tab="art" class="${activeTab === 'art' ? 'is-active' : ''}">图包</button>
+            <button type="button" data-st-tab="file" class="${activeTab === 'file' ? 'is-active' : ''}">组合与文件</button>
           </div>
           ${
             activeTab === 'spirit'
@@ -396,15 +637,14 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         <div id="studioBody"></div>
       </div>`;
 
-    $('#btnStudioLogin', container)?.addEventListener('click', async () => {
-      await ensureAuth();
-      draw();
-    });
+    bindDraftActions();
+    bindExtract();
+    $('#btnStudioLogin', container)?.addEventListener('click', () => ensureAuth());
 
     $$('[data-st-tab]', container).forEach(btn => {
       btn.onclick = () => {
         activeTab = btn.dataset.stTab;
-        draw();
+        draw(false);
       };
     });
 
@@ -412,6 +652,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     if (activeTab === 'spirit') mountSpiritTab(body);
     else if (activeTab === 'art') mountArtTab(body);
     else mountFileTab(body);
+    bindActions();
   };
 
   function mountSpiritTab(root) {
@@ -423,7 +664,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       })
       .join('');
     const customHashOpt = /^[0-9a-f]{64}$/i.test(spiritForm.avatar)
-      ? `<option value="${esc(spiritForm.avatar)}" selected>已上传专属头像 (${esc(spiritForm.avatar.slice(0, 8))})</option>`
+      ? `<option value="${esc(spiritForm.avatar)}" selected>专属头像 (${esc(spiritForm.avatar.slice(0, 8))})</option>`
       : '';
 
     const entriesListHtml = spiritEntries.length
@@ -621,15 +862,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             <input class="ws-input" name="summary" maxlength="120" placeholder="一句话展示在工坊卡片上" value="${esc(spiritForm.summary)}">
           </div>
 
-          ${
-            existingWork
-              ? `<div class="ws-field"><label>更新说明</label><input class="ws-input" id="spiritChangelog" maxlength="200" value="${esc(changelog)}"></div>`
-              : ''
-          }
-
-          <button type="submit" class="btn primary" style="height:38px">
-            ${existingWork ? `发布 v${existingWork.version + 1} 更新` : `立即发布角色${spiritEntries.length ? `（含 ${spiritEntries.length} 条世界书）` : ''}`}
-          </button>
+          ${actionBar('发布角色')}
         </form>
 
         <div style="position:sticky;top:72px;display:flex;flex-direction:column;gap:12px">
@@ -638,12 +871,12 @@ export async function renderStudio(container, { editWorkId = null, query }) {
               ? `<div class="ws-panel" style="padding:12px">
                   <div style="font-size:12px;color:var(--ink-3);margin-bottom:6px">首页画廊海报预览</div>
                   <div class="ws-card-media" style="border-radius:var(--r-sm);border:1px solid var(--line)">
-                    <img class="ws-cover-img" src="${esc(customCover)}" alt="封面预览">
+                    <img class="ws-cover-img" src="${esc(media.image(customCover))}" alt="封面预览">
                   </div>
                 </div>`
               : ''
           }
-          <div id="spiritLivePreview">${renderSpiritDossier(spiritForm, customCover)}</div>
+          <div id="spiritLivePreview">${renderSpiritDossier(spiritForm, media.image(customCover), media.image(spiritForm.avatar))}</div>
         </div>
       </div>`;
 
@@ -665,15 +898,13 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       if (t.name && Object.hasOwn(spiritForm, t.name)) {
         touched.add(t.name);
         spiritForm[t.name] = t.value;
-        $('#spiritLivePreview', root).innerHTML = renderSpiritDossier(spiritForm, customCover);
+        $('#spiritLivePreview', root).innerHTML = renderSpiritDossier(spiritForm, media.image(customCover), media.image(spiritForm.avatar));
       }
     });
 
     $('#spiritAvatarFile', root)?.addEventListener('change', async e => {
       const file = e.target.files?.[0];
       if (!file) return;
-      const user = await ensureAuth();
-      if (!user) return;
       try {
         const uploaded = await uploadImageFile(file, 'avatar');
         spiritForm.avatar = uploaded.hash;
@@ -681,10 +912,10 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         if (!customCover && (uploaded.naturalWidth >= 360 || uploaded.naturalHeight >= 360)) {
           try {
             const hiCover = await uploadImageFile(file, 'cover');
-            customCover = hiCover.url;
+            customCover = hiCover.hash;
           } catch {}
         }
-        toast('头像已裁切并上传');
+        toast('头像已就绪');
         draw();
       } catch (err) {
         toast(err.message, 'error');
@@ -695,8 +926,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     $('#spiritEntryJsonInput', root)?.addEventListener('change', async e => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
-      const user = await ensureAuth();
-      if (!user) return;
       let addedCount = 0;
       let hasSpirit = false;
       let autoFilled = false;
@@ -726,8 +955,8 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             const existIdx = spiritEntries.findIndex(x => x.name === d.name);
             const entryModel = {
               op: item.op || 'add',
-              target_key: item.target_key || null,
-              target_alt: item.target_alt || null,
+              target_key: item.target_key || item.targetKey || null,
+              target_alt: item.target_alt || item.targetAlt || null,
               name: d.name || '角色设定条目',
               strategyType: d.strategy?.type === 'constant' ? 'constant' : 'selective',
               keysText: (d.strategy?.keys || []).join(', '),
@@ -872,10 +1101,11 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       }
     });
 
-    formEl.addEventListener('submit', async e => {
+    formEl.addEventListener('submit', e => {
       e.preventDefault();
-      const user = await ensureAuth();
-      if (!user) return;
+      perform('publish');
+    });
+    collect = () => {
 
       const validEntries = spiritEntries.filter(en => String(en.content || '').trim());
       if (validEntries.length) {
@@ -925,7 +1155,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         });
       }
 
-      const payload = {
+      return {
         title,
         summary:
           spiritForm.summary ||
@@ -934,12 +1164,10 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         cover: customCover || (/^[0-9a-f]{64}$/i.test(spiritForm.avatar) ? spiritForm.avatar : null),
         wbMode: validEntries.length ? wbMode : 'merge',
         bookName: validEntries.length && wbMode === 'separate' ? (bookName || `约战工坊·${spiritForm.name}`).trim() : null,
-        changelog: $('#spiritChangelog', root)?.value || '',
         revision: existingWork?.revision,
         parts,
       };
-      await submitWork(payload, existingWork);
-    });
+    };
   }
 
   function mountArtTab(root) {
@@ -951,7 +1179,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       <div class="ws-panel">
         <div class="ws-row-2">
           <div class="ws-field">
-            <label>图包标题 *</label>
+            <label>图包标题</label>
             <input id="artTitleInp" class="ws-input" maxlength="80" placeholder="如：时崎狂三 · 私服与约会插画集" value="${esc(artTitle)}">
           </div>
           <div class="ws-field">
@@ -971,7 +1199,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         <label class="ws-dropzone" id="artDropzone">
           <input type="file" id="artFileInput" accept="image/*" multiple hidden>
           <div style="font-weight:500;margin-bottom:4px">点击或拖拽图片到此处批量添加</div>
-          <div style="font-size:12.5px;color:var(--ink-3)">支持 PNG / JPG / WebP，浏览器本地自动裁切压缩后上传</div>
+          <div style="font-size:12.5px;color:var(--ink-3)">支持 PNG / JPG / WebP，正式发布时再上传</div>
         </label>
 
         <div id="artItemsList" style="display:flex;flex-direction:column;gap:10px">
@@ -980,7 +1208,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
               (it, idx) => `
             <div class="ws-part-row" style="border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg-1)">
               <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-                <img src="${esc(it.previewUrl)}" alt="" style="width:68px;height:68px;border-radius:6px;object-fit:cover;flex-shrink:0">
+                <img src="${esc(media.image(it.image))}" alt="" style="width:68px;height:68px;border-radius:6px;object-fit:cover;flex-shrink:0">
                 <div style="flex:1;min-width:200px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px">
                   <input class="ws-input" list="dalRoleList" data-art-idx="${idx}" data-art-f="roleName" placeholder="角色姓名 *" value="${esc(it.roleName || '')}">
                   ${
@@ -1014,9 +1242,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           <input id="artSumInp" class="ws-input" maxlength="120" value="${esc(artSummary)}" placeholder="简要说明包含哪些角色的头像或插画">
         </div>
 
-        <button type="button" class="btn primary" id="btnPublishArt" style="height:38px" ${artItems.length ? '' : 'disabled'}>
-          ${existingWork ? `发布 v${existingWork.version + 1} 更新` : `发布图包（${artItems.length} 张）`}
-        </button>
+        ${actionBar(`发布图包（${artItems.length} 张）`, 'btnPublishArt', !artItems.length)}
       </div>`;
 
     bindCoverUploaderEvents(root);
@@ -1034,8 +1260,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     const handleFiles = async fileList => {
       const files = Array.from(fileList || []).filter(f => f.type.startsWith('image/'));
       if (!files.length) return;
-      const user = await ensureAuth();
-      if (!user) return;
       for (const f of files) {
         try {
           const serverKind = artUploadKind === 'avatar' ? 'avatar' : 'cg';
@@ -1043,7 +1267,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           if (serverKind === 'avatar' && !customCover && (up.naturalWidth >= 360 || up.naturalHeight >= 360)) {
             try {
               const hiCover = await uploadImageFile(f, 'cover');
-              customCover = hiCover.url;
+              customCover = hiCover.hash;
             } catch {}
           }
           const baseName = f.name.replace(/\.[^.]+$/, '');
@@ -1059,7 +1283,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
                 ? baseName.replace(hitSpirit.name, '').replace(/^[-_·・\s]+/, '').slice(0, 16)
                 : baseName.slice(roleName.length).replace(/^[-_·・\s]+/, '').slice(0, 16),
               image: up.hash,
-              previewUrl: up.url,
             });
           } else {
             artItems.push({
@@ -1074,7 +1297,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
               image: up.hash,
               width: up.width,
               height: up.height,
-              previewUrl: up.url,
             });
           }
         } catch (err) {
@@ -1113,13 +1335,8 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       };
     });
 
-    $('#btnPublishArt', root).onclick = async () => {
-      const user = await ensureAuth();
-      if (!user) return;
-      if (!artTitle.trim()) {
-        toast('请填写图包标题', 'error');
-        return;
-      }
+    collect = () => {
+      if (!artItems.length) return;
       if (artItems.some(it => !String(it.roleName || '').trim())) {
         toast('请为每张图片填写对应的角色姓名', 'error');
         return;
@@ -1156,28 +1373,30 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       });
 
       const firstCg = artItems.find(it => it.kind === 'cg');
-      await submitWork(
-        {
-          title: artTitle.trim(),
-          summary: artSummary.trim(),
-          cover: customCover || firstCg?.image || artItems[0]?.image || null,
-          revision: existingWork?.revision,
-          parts,
-        },
-        existingWork,
-      );
+      return {
+        title: artTitle.trim() || artItems[0]?.title || artItems[0]?.roleName + ' · 图包',
+        summary: artSummary.trim(),
+        cover: customCover || firstCg?.image || artItems[0]?.image || null,
+        revision: existingWork?.revision,
+        parts,
+      };
     };
   }
 
   function mountFileTab(root) {
-    const hasEntries = parsedParts.some(p => p.kind === 'entry' && p.checked !== false);
+    const hasEntries = parsedParts.some(p => (p.kind === 'entry' || p.kind === 'story_pack') && p.checked !== false);
 
     root.innerHTML = `
       <div class="ws-panel">
+        <datalist id="workshopNames">${BUILTIN_SPIRITS.map(s => `<option value="${esc(s.name)}"></option>`).join('')}</datalist>
+        ${audioOptions()}
+        <div class="ws-actions ws-build-tools">
+          ${editableKinds.map(kind => `<button type="button" class="btn" data-add-kind="${kind}">＋${esc(KIND_LABEL[kind])}</button>`).join('')}
+        </div>
         <label class="ws-dropzone" id="fileDropzone">
           <input type="file" id="pkgFileInput" accept=".json,.png,.jpg,.jpeg,.webp,application/json,image/*" multiple hidden>
-          <div style="font-weight:500;margin-bottom:4px">拖入或选择 .json / 图片文件（支持多角色世界书 JSON + 各角色头像同包绑定）</div>
-          <div style="font-size:12.5px;color:var(--ink-3)">支持：多角色/单条世界书 JSON（每名角色旁可点「＋配专属头像」，或直接把角色同名头像图片一起拖入自动配对）、脚本/正则 JSON、开局存档 JSON</div>
+          <div style="font-weight:500;margin-bottom:4px">选取或拖入文件</div>
+          <div style="font-size:12.5px;color:var(--ink-3)">支持工坊包、预设、世界书、正则、脚本、开局存档和角色卡。可同时拖入同名头像自动配对。</div>
         </label>
 
         ${
@@ -1185,8 +1404,8 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             ? `
           <div class="ws-row-2">
             <div class="ws-field">
-              <label>作品标题 *</label>
-              <input id="fileTitleInp" class="ws-input" maxlength="80" value="${esc(fileTitle)}">
+              <label>作品标题</label>
+              <input id="fileTitleInp" class="ws-input" maxlength="80" placeholder="默认使用首个部件名" value="${esc(fileTitle)}">
             </div>
             <div class="ws-field">
               <label>列表简介</label>
@@ -1222,18 +1441,19 @@ export async function renderStudio(container, { editWorkId = null, query }) {
 
           <div class="ws-parts-box">
             <div class="ws-parts-bar" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-              <span>已载入 ${parsedParts.length} 个部件（可继续拖入文件追加，取消勾选可排除不需要发布的项）</span>
+              <span>共 ${parsedParts.length} 个部件，按勾选试装或发布</span>
               <button type="button" class="btn" id="btnClearParsed" style="height:26px;padding:0 10px;font-size:12px">清空重选</button>
             </div>
             ${parsedParts
               .map((p, i) => {
+                if (editableKinds.includes(p.kind)) return partEditor(p, i, media);
                 if (p.kind === 'avatar') {
-                  const preview = p.previewUrl || (p.data?.image ? `/api/images/${p.data.image}.webp` : '');
+                  const preview = media.image(p.data?.image);
                   return `
               <div class="ws-part-row">
                 <div class="ws-part-line" style="flex-wrap:wrap;gap:8px">
                   <input type="checkbox" data-parse-idx="${i}" ${p.checked !== false ? 'checked' : ''}>
-                  <span class="ws-part-tag">新增 · 角色头像</span>
+                  <span class="ws-part-tag">${esc(OP_LABEL[p.op])} · 角色头像</span>
                   ${preview ? `<img src="${esc(preview)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover">` : ''}
                   <input class="ws-input" style="height:28px;width:150px;font-size:12.5px" data-standalone-av-role="${i}" maxlength="24" placeholder="对应角色名 *" value="${esc(p.data?.roleName || '')}">
                   <input class="ws-input" style="height:28px;width:120px;font-size:12.5px" data-standalone-av-var="${i}" maxlength="16" placeholder="变体（如默认）" value="${esc(p.data?.variant || '')}">
@@ -1245,7 +1465,7 @@ export async function renderStudio(container, { editWorkId = null, query }) {
                   p.kind === 'entry'
                     ? pair
                       ? `<div style="display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap">
-                           <img src="${esc(pair.previewUrl)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover;border:1px solid var(--line)">
+                           <img src="${esc(media.image(pair.image))}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:cover;border:1px solid var(--line)">
                            <input class="ws-input" style="height:27px;width:132px;font-size:12px" data-pair-role="${i}" maxlength="24" placeholder="绑定角色名 *" value="${esc(pair.roleName || '')}" title="导入后该角色在对话与小手机将自动显示此头像">
                            <label class="btn" style="height:26px;padding:0 8px;font-size:12px;cursor:pointer;margin:0">
                              <input type="file" accept="image/*" data-pair-file="${i}" hidden>
@@ -1268,20 +1488,15 @@ export async function renderStudio(container, { editWorkId = null, query }) {
                   </label>
                   ${pairHtml}
                 </div>
+                ${p.data ? `<details class="ws-more" data-inspect-index="${i}">
+                  <summary>核对内容</summary><pre class="ws-code-pre"></pre>
+                </details>` : ''}
               </div>`;
               })
               .join('')}
           </div>
 
-          ${
-            existingWork
-              ? `<div class="ws-field"><label>版本更新说明</label><input id="fileChangelogInp" class="ws-input" maxlength="200" value="${esc(changelog)}"></div>`
-              : ''
-          }
-
-          <button type="button" class="btn primary" id="btnPublishFile" style="height:38px">
-            ${existingWork ? `发布 v${existingWork.version + 1} 更新` : '立即发布'}
-          </button>`
+          ${actionBar('正式发布', 'btnPublishFile')}`
             : ''
         }
       </div>`;
@@ -1290,12 +1505,24 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       bindCoverUploaderEvents(root);
     }
 
+    bindPartEditors(root, parsedParts, media, draw, drafts.queue);
+    for (const box of $$('[data-inspect-index]', root)) box.ontoggle = () => {
+      if (!box.open || !box.isConnected) return;
+      const { kind, data } = parsedParts[Number(box.dataset.inspectIndex)];
+      $('pre', box).textContent = kind === 'entry' || kind === 'script' ? data.content : JSON.stringify(data, null, 2);
+    };
+    for (const btn of $$('[data-add-kind]', root)) btn.onclick = () => {
+      parsedParts.push(createPart(btn.dataset.addKind));
+      draw();
+      const section = $(`[data-editor="${parsedParts.length - 1}"]`, container);
+      section?.scrollIntoView({ block:'center', behavior:'instant' });
+    };
     const attachAvatarToEntryOrList = async (file, targetIdx = -1) => {
       const up = await uploadImageFile(file, 'avatar');
       if (!customCover && (up.naturalWidth >= 360 || up.naturalHeight >= 360)) {
         try {
           const hiCover = await uploadImageFile(file, 'cover');
-          customCover = hiCover.url;
+          customCover = hiCover.hash;
         } catch {}
       }
       const stem = file.name.replace(/\.[^.]+$/, '').split(/[-_·・\s(（]/)[0].trim().slice(0, 24);
@@ -1317,7 +1544,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           roleName,
           variant: '工坊',
           image: up.hash,
-          previewUrl: up.url,
         };
         return 1;
       }
@@ -1328,7 +1554,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
         name: `头像 · ${stem || '角色'}`,
         target_key: null,
         target_alt: null,
-        previewUrl: up.url,
         data: {
           roleName: stem,
           variant: '工坊',
@@ -1341,8 +1566,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     const uploadAndParseFiles = async fileList => {
       const files = Array.from(fileList || []);
       if (!files.length) return;
-      const user = await ensureAuth();
-      if (!user) return;
       let totalAdded = 0;
       const deferredImages = [];
 
@@ -1369,7 +1592,9 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             continue;
           }
           for (const item of incoming) {
-            const dupIdx = parsedParts.findIndex(x => x.kind === item.kind && x.name === item.name);
+            // 角色可以拥有同名表情，同一角色也可能有多张特写。
+            const dupIdx = res.type === 'bundle' || editableKinds.includes(item.kind)
+              ? -1 : parsedParts.findIndex(x => x.kind === item.kind && x.name === item.name);
             if (dupIdx >= 0) parsedParts[dupIdx] = { ...item, pairedAvatar: parsedParts[dupIdx].pairedAvatar || null };
             else parsedParts.push(item);
             totalAdded++;
@@ -1420,7 +1645,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
     $('#fileTitleInp', root)?.addEventListener('input', e => (fileTitle = e.target.value));
     $('#fileSumInp', root)?.addEventListener('input', e => (fileSummary = e.target.value));
     $('#fileIntroInp', root)?.addEventListener('input', e => (fileIntro = e.target.value));
-    $('#fileChangelogInp', root)?.addEventListener('input', e => (changelog = e.target.value));
     $('#wbBookNameInp', root)?.addEventListener('input', e => (bookName = e.target.value));
     $('#wbModeSel', root)?.addEventListener('change', e => {
       wbMode = e.target.value;
@@ -1437,8 +1661,6 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       inp.onchange = async e => {
         const file = e.target.files?.[0];
         if (!file) return;
-        const user = await ensureAuth();
-        if (!user) return;
         try {
           await attachAvatarToEntryOrList(file, Number(inp.dataset.pairFile));
           toast('已为该条目绑定角色头像');
@@ -1483,18 +1705,13 @@ export async function renderStudio(container, { editWorkId = null, query }) {
       };
     });
 
-    $('#btnPublishFile', root)?.addEventListener('click', async () => {
-      const user = await ensureAuth();
-      if (!user) return;
+    collect = () => {
       const chosen = parsedParts.filter(p => p.checked !== false);
       if (!chosen.length) {
         toast('请至少保留一个部件', 'error');
         return;
       }
-      if (!fileTitle.trim()) {
-        toast('请填写作品标题', 'error');
-        return;
-      }
+
       const outParts = [];
       let fallbackAvatarHash = null;
       for (const p of chosen) {
@@ -1513,13 +1730,16 @@ export async function renderStudio(container, { editWorkId = null, query }) {
             data: {
               ...p.data,
               roleName: rName,
-              variant: String(p.data?.variant || '工坊').trim(),
+              variant: p.op === 'replace' ? String(p.data?.variant ?? '').trim() : String(p.data?.variant || '工坊').trim(),
             },
           });
           continue;
         }
         outParts.push({
           kind: p.kind,
+          name: p.name,
+          targetName: p.targetName || p.target_name,
+          targetHash: p.targetHash || p.target_hash,
           op: p.op,
           target_key: p.target_key ?? p.targetKey ?? null,
           target_alt: p.target_alt ?? p.targetAlt ?? null,
@@ -1545,48 +1765,36 @@ export async function renderStudio(container, { editWorkId = null, query }) {
           });
         }
       }
-      await submitWork(
-        {
-          title: fileTitle.trim(),
-          summary: fileSummary.trim(),
-          intro: fileIntro.trim(),
-          cover: customCover || fallbackAvatarHash || null,
-          wbMode,
-          bookName: wbMode === 'separate' ? bookName.trim() : null,
-          changelog,
-          revision: existingWork?.revision,
-          parts: outParts,
-        },
-        existingWork,
-      );
-    });
+      return {
+        title: fileTitle.trim() || (outParts[0]?.data && partName(outParts[0].kind, outParts[0].data)) || '我的组合',
+        summary: fileSummary.trim(),
+        intro: fileIntro.trim(),
+        cover: customCover || fallbackAvatarHash || null,
+        wbMode,
+        bookName: wbMode === 'separate' ? bookName.trim() : null,
+        revision: existingWork?.revision,
+        parts: outParts,
+      };
+    };
   }
 
-  draw();
-}
-
-async function submitWork(payload, existingWork) {
-  try {
-    if (existingWork) {
-      await api(`/api/works/${encodeURIComponent(existingWork.id)}/versions`, { method: 'POST', body: payload });
-      toast(`已更新至 v${existingWork.version + 1}`);
-      navigate(`/w/${existingWork.id}`);
-    } else {
-      const res = await api('/api/works', { method: 'POST', body: payload });
-      toast('发布成功');
-      navigate(`/w/${res.id}`);
-    }
-  } catch (err) {
-    toast(err.message, 'error');
-  }
+  container.addEventListener('input', e => {
+    if (e.target.type !== 'file' && e.target.closest('#studioBody')) drafts.queue();
+  });
+  container.addEventListener('change', e => {
+    if (e.target.type !== 'file' && e.target.closest('#studioBody')) drafts.queue();
+  });
+  container.addEventListener('ws-auth', () => draw(false));
+  draw(incomingReady);
 }
 
 async function pullIncomingCardDraft() {
+  let bridgeError;
   if (embedded) {
     try {
       const d = await callHost('takePublishDraft');
       if (d) return d;
-    } catch {}
+    } catch (err) { bridgeError = err; }
   }
   try {
     const raw = sessionStorage.getItem('dal_preview_publish_draft');
@@ -1594,6 +1802,9 @@ async function pullIncomingCardDraft() {
       sessionStorage.removeItem('dal_preview_publish_draft');
       return JSON.parse(raw);
     }
-  } catch {}
+  } catch (err) {
+    if (!bridgeError && err instanceof SyntaxError) throw new Error('开场草稿格式不完整。');
+  }
+  if (bridgeError) throw bridgeError;
   return null;
 }

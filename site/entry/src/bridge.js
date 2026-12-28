@@ -1,10 +1,30 @@
 // 宿主侧 postMessage 安全路由：严格核验 e.origin === siteOrigin 且 e.source === iframe.contentWindow。
-import { buildImportPlan, buildSyncPlan, executeImportPlan, executeUninstallWork } from './core.js';
+import { buildSyncPlan, planForBundle, executeImportPlan, executeUninstallWork, setWorkPaused } from './core.js';
+import { exportWork } from './bundle.js';
+import { extractFromCard, preparePublishDraft } from './extract.js';
 import { applyOfficialOta, checkOfficialOta, classifyOtaEntryChanges, fetchOfficialOtaDelta, getOtaStatus, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
 import { inspectCardMismatch, loadCurrentLedger } from './store.js';
 
-export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft, resumedOta }) {
-  let otaBusy = false;
+async function confirmImport(overlay, plan) {
+  if (!plan.needsArmConfirm) return true;
+  const lines = ['「' + plan.work.title + '」共 ' + plan.parts.length + ' 个部件'];
+  if (plan.hasCode) lines.push('含可执行脚本或事件逻辑，请确认来源可信。');
+  if (plan.touchesCore) lines.push('将修改原卡核心组件，原件会先备份。');
+  if (plan.hasRemote) lines.push('使用外部资源：' + plan.remoteUrls.join('、'));
+  lines.push(...plan.conflicts);
+  return overlay.confirmArmed({ title:'确认写入角色卡', summaryLines:lines, actionLabel:'确认导入' });
+}
+
+export async function importBundle(host, overlay, bundle, ords, trial = false) {
+  const bookName = (await host.getCharBookNames()).primary;
+  const plan = await planForBundle(host, bundle, ords, trial);
+  if (!await confirmImport(overlay, plan)) return {cancelled:true};
+  if (bookName !== (await host.getCharBookNames()).primary) throw new Error('主书已变化，请重新确认要写入的角色卡。');
+  return executeImportPlan(host, plan);
+}
+
+export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft, resumedOta, setUpdates }) {
+  let otaBusy = false, writing = false;
   const normalizedSiteOrigin = new URL(siteOrigin).origin;
 
   async function handleAction(action, payload = {}) {
@@ -17,11 +37,15 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const ota = await getOtaStatus(host, ledger);
       return {
         version: 1,
+        capabilities: { local: true, extract: true, selectiveOta: true },
         cardVer: effectiveVer,
         baseCardVer: host.currentCardVersion(),
         cardMismatch,
         delegateOpen: host.isTauri,
-        installed: ledger.installed || {},
+        installed: Object.fromEntries(Object.entries(ledger.installed || {}).map(([id, item]) => [id, {
+          workId:id, title:item.title, version:item.version, installedAt:item.installedAt,
+          paused:Boolean(item.paused), local:Boolean(item.local), count:item.records?.length || 0,
+        }])),
         bookName: ledger.bookName,
         otaBusy,
         resumedOta: resumedOta?.bookName === ledger.bookName ? resumedOta : null,
@@ -30,7 +54,21 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     }
 
     if (action === 'checkOta') {
-      return checkOfficialOta(host, normalizedSiteOrigin);
+      const status = await checkOfficialOta(host, normalizedSiteOrigin, payload.preview === true);
+      setUpdates?.(status.hasUpdate, 'official');
+      return status;
+    }
+    if (action === 'updatesAvailable') {
+      setUpdates?.(payload.available, 'works');
+      return { ok: true };
+    }
+    if (action === 'dialogState') {
+      overlay.setDialogOpen?.(Boolean(payload.open));
+      return {ok:true};
+    }
+    if (action === 'close') {
+      overlay.back?.();
+      return { ok: true };
     }
 
     if ((action === 'applyOtaUpdate' || action === 'rollbackOtaUpdate') && payload.bookName &&
@@ -41,30 +79,31 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const preserveUserEdits = payload?.preserveUserEdits !== false;
       const { delta, hashes, bookName } = await fetchOfficialOtaDelta(host, normalizedSiteOrigin);
       const ledger = await loadCurrentLedger(host);
-      const { cleanEntries, userModifiedEntries, positionConflicts } = classifyOtaEntryChanges(delta, hashes, ledger);
+      const positionNames = new Set();
+      const { cleanEntries, userModifiedEntries, positionConflicts } = classifyOtaEntryChanges(delta, hashes, ledger, positionNames);
+      const touched = [...new Set([...userModifiedEntries, ...positionNames])];
+      const selected = Array.isArray(payload.overwriteNames)
+        ? touched.filter(name => payload.overwriteNames.includes(name)) : null;
+      const overwriteNames = selected ?? (preserveUserEdits ? [] : touched);
       const dc = delta?.deltaCounts || {};
       const lines = [
         `目标版本：${delta.original.label}（卡内版本 ${delta.original.cardVersion}）`,
       ];
       if (delta.original.note) lines.push(`更新说明：${delta.original.note}`);
       const partsDesc = [];
-      const effectiveEntryCount = preserveUserEdits ? cleanEntries.length : cleanEntries.length + userModifiedEntries.length;
+      const effectiveEntryCount = new Set([...cleanEntries, ...overwriteNames]).size;
       if (effectiveEntryCount) partsDesc.push(`世界书 ${effectiveEntryCount} 条`);
       if (dc.regexes) partsDesc.push(`局部正则 ${dc.regexes} 条`);
       if (dc.scripts) partsDesc.push(`核心脚本 ${dc.scripts} 条`);
       if (dc.cgs) partsDesc.push(`内置云端插画目录 ${dc.cgs} 项`);
       lines.push(partsDesc.length ? `本次落盘变更：${partsDesc.join(' · ')}` : '组件哈希已一致，仅同步最新版本号与插画目录');
-      if (positionConflicts.length) {
-        lines.push((preserveUserEdits ? '保留手改的顺序或深度，右侧为官方值。' : '将覆盖手改的顺序或深度，可从快照回退。') +
-          positionConflicts.slice(0, 3).join('、') + (positionConflicts.length > 3 ? ' 等 ' + positionConflicts.length + ' 处' : ''));
+      if (positionConflicts.length) lines.push('位置变更：' + positionConflicts.slice(0, 3).join('、') + (positionConflicts.length > 3 ? ' 等' : ''));
+      if (overwriteNames.length) {
+        lines.push('采用官方版本 ' + overwriteNames.length + ' 条，手改版会另存为停用的「[手改留档]」。' +
+          overwriteNames.slice(0, 3).join('、') + (overwriteNames.length > 3 ? ' 等' : ''));
       }
-      if (userModifiedEntries.length > 0) {
-        const preview = userModifiedEntries.slice(0, 3).join('、') + (userModifiedEntries.length > 3 ? ` 等 ${userModifiedEntries.length} 条` : '');
-        lines.push(
-          preserveUserEdits
-            ? `检测到你手改过世界书条目（${preview}）：保留本地正文与关键词，未手改的顺序和深度仍可同步。新版另存至工坊备份书。`
-            : `注意：你选择了强制重置官方全量世界书，将覆盖手改条目（${preview}，原手改版将另存为停用的「[手改留档]」条目）。`,
-        );
+      if (touched.length > overwriteNames.length) {
+        lines.push('保留本地手改 ' + (touched.length - overwriteNames.length) + ' 条，官方新版另存至工坊备份书。未手改的顺序和深度仍可同步。');
       }
       const obsolete = (delta.retired || []).filter(e => Object.hasOwn(hashes.entries || {}, e.name));
       if (obsolete.length) lines.push('另有 ' + obsolete.length + ' 份已拆分或退役的旧档将移入可回退备份，手改正文另行留档。');
@@ -73,10 +112,12 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const ok = await overlay.confirmArmed({
         title: `确认热更主卡至 ${delta.original.label}`,
         summaryLines: lines,
-        actionLabel: preserveUserEdits ? '立即落盘热更' : '确认覆盖并热更',
+        actionLabel: overwriteNames.length ? '确认所选并热更' : '立即落盘热更',
       });
       if (!ok) return { cancelled: true };
-      return applyOfficialOta(host, delta, { preserveUserEdits, bookName, siteOrigin: normalizedSiteOrigin });
+      const result = await applyOfficialOta(host, delta, { preserveUserEdits, overwriteNames, bookName, siteOrigin: normalizedSiteOrigin });
+      setUpdates?.(result.updaterOnly, 'official');
+      return result;
     }
 
     if (action === 'rollbackOtaUpdate') {
@@ -98,9 +139,10 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     }
 
     if (action === 'takePublishDraft') {
-      const draft = getPendingPublishDraft();
-      clearPendingPublishDraft();
-      return draft || null;
+      const raw = getPendingPublishDraft();
+      const draft = await preparePublishDraft(host,raw);
+      if (getPendingPublishDraft() === raw) clearPendingPublishDraft();
+      return draft;
     }
 
     if (action === 'openAuth') {
@@ -119,34 +161,25 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       return { ok: true };
     }
 
+    if (action === 'extractList') return extractFromCard(host);
+    if (action === 'extractParts') return extractFromCard(host, payload);
+    if (action === 'exportWork') return exportWork(host, String(payload.workId || ''));
+    if (action === 'setPaused') return setWorkPaused(host, String(payload.workId || ''), Boolean(payload.paused));
+    if (action === 'trialWork' || action === 'importBundle') {
+      return importBundle(host, overlay, payload.bundle, payload.selectedOrds, action === 'trialWork');
+    }
     if (action === 'importWork') {
       const workId = String(payload?.workId || '').trim();
       if (!workId) throw new Error('缺少作品 ID');
-      const bundle = await host.fetchJson(`${normalizedSiteOrigin}/api/works/${encodeURIComponent(workId)}/bundle`);
-      const plan = buildImportPlan(host, bundle, payload?.selectedOrds);
-
-      if (plan.needsArmConfirm) {
-        const lines = [`作品：${plan.work.title} (v${plan.work.version})，共 ${plan.parts.length} 个部件`];
-        if (plan.hasCode) lines.push('包含可执行脚本或事件逻辑');
-        if (plan.touchesCore) lines.push('会修改原卡核心规则或内置组件（将自动为你备份原内容）');
-        if (plan.hasRemote) lines.push(`包含外部网络请求：${plan.remoteUrls.slice(0, 2).join(', ')}`);
-        for (const c of plan.conflicts) lines.push(c);
-
-        const ok = await overlay.confirmArmed({
-          title: '确认写入角色卡',
-          summaryLines: lines,
-          actionLabel: '确认导入',
-        });
-        if (!ok) return { cancelled: true };
-      }
-
-      return executeImportPlan(host, plan);
+      const bundle = await host.fetchJson(normalizedSiteOrigin + '/api/works/' + encodeURIComponent(workId) + '/bundle');
+      if (String(bundle.work?.id) !== workId) throw new Error('当前作品已变化，请返回详情页重新选择。');
+      return importBundle(host, overlay, bundle, payload.selectedOrds);
     }
 
     if (action === 'importBatch') {
       const ledger = await loadCurrentLedger(host);
       const requested = Array.isArray(payload?.workIds) ? payload.workIds.map(String) : [];
-      const workIds = [...new Set(requested)].filter(id => Object.hasOwn(ledger.installed, id)).slice(0, 50);
+      const workIds = [...new Set(requested)].filter(id => Object.hasOwn(ledger.installed, id) && !ledger.installed[id].paused && !ledger.installed[id].local).slice(0, 50);
       if (!workIds.length) return { ok: true, count: 0 };
       const ok = await overlay.confirmArmed({
         title: '批量补齐 / 更新已导入作品',
@@ -162,8 +195,8 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
           throw new Error('主书或作品已变更，请重新确认。');
         }
         if (!Object.hasOwn(current.installed, wid)) continue;
-        const plan = buildSyncPlan(host, bundle, current.installed[wid]);
-        await executeImportPlan(host, plan);
+        const selected = buildSyncPlan(host, bundle, current.installed[wid]);
+        if ((await importBundle(host, overlay, {...bundle,parts:selected.parts})).cancelled) continue;
         done++;
       }
       return { ok: true, count: done };
@@ -203,11 +236,13 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       else e.source.postMessage(response, normalizedSiteOrigin);
     };
     const writesOta = msg.action === 'applyOtaUpdate' || msg.action === 'rollbackOtaUpdate';
-    if (writesOta && otaBusy) {
-      reply({ ok: false, error: '正在处理上次热更，请稍候。' });
+    const writes = writesOta || ['importWork','importBatch','trialWork','importBundle','uninstallWork','setPaused'].includes(msg.action);
+    if (writes && writing) {
+      reply({ ok: false, error: '正在处理上次写入，请稍候。' });
       port?.close();
       return;
     }
+    if (writes) writing = true;
     if (writesOta) {
       otaBusy = true;
       resumedOta = null;
@@ -219,6 +254,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       reply({ ok: false, error: err?.message || '执行失败' });
     } finally {
       if (writesOta) otaBusy = false;
+      if (writes) writing = false;
       port?.close();
     }
   };

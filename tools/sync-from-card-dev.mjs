@@ -277,6 +277,26 @@ export const BUILTIN_MAP_COVERS = [
 
 writeFileSync(join(ROOT, 'site', 'shared', 'card-catalog.js'), catalogModuleCode, 'utf8');
 
+// 预设只同步一份允许公开的字段清单。编辑器的选项表不引入卡内脚本。
+const panelRoot = join(CARD_DEV, 'src', 'frontend', 'panel');
+const phoneConfig = join(panelRoot, 'core', 'phone-config.js');
+const galCatalog = join(panelRoot, 'data', 'gal-media-catalog.js');
+const generated = '// 由 tools/sync-from-card-dev.mjs 从主卡维护源码生成，请勿手改。\n';
+if (existsSync(phoneConfig)) {
+  const source = readFileSync(phoneConfig, 'utf8').replace(/\r\n/g, '\n');
+  const body = /\/\/ WORKSHOP_SHARE_PRESET_BEGIN\n([\s\S]*?)\n\s*\/\/ WORKSHOP_SHARE_PRESET_END/.exec(source)?.[1];
+  if (!body?.includes('function sharePreset(preset)')) throw new Error('未找到小手机预设公开字段清单');
+  writeFileSync(join(ROOT, 'site', 'shared', 'phone-preset-share.js'),
+    generated + body.replace(/^  /gm, '').replace('function sharePreset(', 'export function sharePreset(') + '\n', 'utf8');
+}
+if (existsSync(galCatalog)) {
+  const gal = require(galCatalog);
+  const places = gal.listLocations().map(({id, name}) => ({id, name}));
+  writeFileSync(join(ROOT, 'site', 'shared', 'gal-catalog.js'), generated +
+    `export const GAL_AUDIO_SLOTS = ${JSON.stringify(gal.listAudioSlots(), null, 2)};\n` +
+    `export const GAL_LOCATIONS = ${JSON.stringify(places, null, 2)};\n`, 'utf8');
+}
+
 // 6. 从主卡构建器直接取拆分好的模块，不解析压缩后的 JS/CSS。
 const openingRawDir = join(ROOT, 'opening', 'base');
 mkdirSync(openingRawDir, { recursive: true });

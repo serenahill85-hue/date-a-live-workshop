@@ -35,6 +35,10 @@ export function adminRoutes(router, { db, config }) {
     const removedWorks = db
       .prepare("SELECT id, title, status, removed_reason, updated_at FROM works WHERE card_id = ? AND status != 'published' ORDER BY updated_at DESC LIMIT 100")
       .all(config.cardId);
+    const works = db.prepare(`SELECT w.id, w.title, w.status, w.rating, u.name AS author,
+      w.featured_at IS NOT NULL AS featured FROM works w JOIN users u ON u.id = w.author_id
+      WHERE w.card_id = ? ORDER BY w.featured_at DESC, w.updated_at DESC`).all(config.cardId)
+      .map(w => ({ ...w, featured: !!w.featured }));
     const orig = currentOriginal(db, config.cardId);
     return {
       defaultMaxUploadMb: defMb,
@@ -43,6 +47,7 @@ export function adminRoutes(router, { db, config }) {
       users,
       reports,
       removedWorks,
+      works,
     };
   });
 
@@ -92,6 +97,18 @@ export function adminRoutes(router, { db, config }) {
     return { ok: true };
   });
 
+  router.post('/api/admin/works/:id/featured', async ctx => {
+    const admin = requireAdmin(ctx);
+    const { featured } = await ctx.json(4096);
+    if (typeof featured !== 'boolean') fail(400, 'bad-featured', '请选择是否设为精选');
+    const row = db.prepare('SELECT id, status FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId);
+    if (!row) fail(404, 'not-found', '作品不存在');
+    if (featured && row.status !== 'published') fail(409, 'not-published', '仅可精选已公开的作品');
+    db.prepare('UPDATE works SET featured_at = ? WHERE id = ?').run(featured ? now() : null, row.id);
+    audit(db, admin.id, featured ? 'work.feature' : 'work.unfeature', row.id);
+    return { featured };
+  });
+
   router.post('/api/admin/works/:id/status', async ctx => {
     const admin = requireAdmin(ctx);
     const { status, reason } = await ctx.json(4096);
@@ -99,7 +116,7 @@ export function adminRoutes(router, { db, config }) {
     const w = db.prepare('SELECT * FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId);
     if (!w) fail(404, 'not-found', '作品不存在');
     tx(db, () => {
-      db.prepare('UPDATE works SET status = ?, removed_reason = ?, updated_at = ? WHERE id = ?').run(
+      db.prepare('UPDATE works SET status = ?, removed_reason = ?, featured_at = NULL, updated_at = ? WHERE id = ?').run(
         status,
         status === 'removed' ? cleanLine(reason, 200) : null,
         now(),

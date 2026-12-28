@@ -21,12 +21,21 @@ async function page(status, handle, check = {}) {
     set innerHTML(html) {
       this.html = html;
       controls.clear();
+      const boxes = [...html.matchAll(/data-ota-index="(\d+)"/g)].map(([, otaIndex]) => ({
+        dataset: { otaIndex }, checked: false, addEventListener(event, fn) { this[event] = fn; },
+      }));
+      controls.set('[data-ota-index]', boxes);
       for (const [, id] of html.matchAll(/id="(\w+)"/g)) {
-        controls.set('#' + id, { id, addEventListener(event, fn) { this[event] = fn; } });
+        controls.set('#' + id, { id, addEventListener(event, fn) { this[event] = fn; },
+          dataset: id === 'localBundleFile' ? { book: html.match(/data-book="([^"]+)"/)?.[1] } : {},
+          replaceWith(node) { controls.set('#' + id, node); },
+        });
       }
     },
     querySelector(key) { return controls.get(key); },
-    querySelectorAll(keys) { return keys.split(',').map(k => controls.get(k)).filter(Boolean); },
+    querySelectorAll(keys) {
+      if (keys === '[data-ota-index]') return controls.get(keys);
+      return keys.split(',').map(k => controls.get(k)).filter(Boolean); },
   };
   const app = {
     hostStatus: status, async refreshHostStatus() {},
@@ -177,4 +186,47 @@ test('沙箱重载后只为近期同书写入重开已导入页，旧版未提�
     }
     cleanup();
   }
+});
+
+test('刷新本书时保持文件读取和勾选，主书切换时丢弃待导入内容', async () => {
+  const status = { ...before, capabilities: { local:true } };
+  const view = await page(status, () => ({ok:true}));
+  const file = view.querySelector('#localBundleFile');
+  const preview = view.querySelector('#localBundlePreview');
+  const app = { hostStatus:status, async refreshHostStatus() {} };
+  await renderImports(view, app);
+  assert.equal(view.querySelector('#localBundleFile'), file);
+  assert.equal(view.querySelector('#localBundlePreview'), preview);
+  app.hostStatus = { ...status, bookName:'主书 B' };
+  await renderImports(view, app);
+  assert.notEqual(view.querySelector('#localBundleFile'), file);
+  assert.notEqual(view.querySelector('#localBundlePreview'), preview);
+});
+
+test('逐条冲突保留未勾选项，取消全选中的一项后只按精确名称同步', async () => {
+  const sent = [];
+  const conflicts = [
+    { name: '本地手改甲', local: '甲', official: '甲新版' },
+    { name: '乙 <test>', local: '乙', official: '乙新版', position: true },
+  ];
+  const view = await page({ ...before, capabilities: { selectiveOta: true } }, ({ payload }) => {
+    sent.push(payload);
+    return { cancelled: true };
+  }, { hasUpdate: true, conflicts });
+  assert.match(view.html, /乙 &lt;test&gt; · 位置有变动/);
+  assert.doesNotMatch(view.html, /乙 <test>/);
+  const boxes = view.querySelectorAll('[data-ota-index]');
+  assert.equal(boxes.length, 2);
+  await view.querySelector('#btnApplyOta').click();
+  assert.deepEqual(sent[0].overwriteNames, []);
+  const all = view.querySelector('#forceOta');
+  all.checked = true;
+  all.change();
+  assert.ok(boxes.every(el => el.checked));
+  boxes[0].checked = false;
+  boxes[0].change();
+  assert.equal(all.indeterminate, true);
+  assert.equal(all.checked, false);
+  await view.querySelector('#btnApplyOta').click();
+  assert.deepEqual(sent[1], { bookName: before.bookName, preserveUserEdits: true, overwriteNames: ['乙 <test>'] });
 });

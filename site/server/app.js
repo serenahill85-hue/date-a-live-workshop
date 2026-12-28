@@ -9,6 +9,8 @@ import { workRoutes } from './works.js';
 
 export function createApp(config, existingDb = null) {
   const db = existingDb ?? openDb(join(config.dataDir, 'dalcygf.db'));
+  // 空库尚未登记原版时仍可发布纯新增作品，替换目标继续由原版索引确认。
+  db.prepare('INSERT OR IGNORE INTO cards(id, name, created_at) VALUES (?, ?, ?)').run(config.cardId, config.cardName, Date.now());
   const limiter = createLimiter();
   const router = createRouter();
   const sharedRoot = join(config.staticRoot, '..', 'shared');
@@ -26,7 +28,7 @@ export function createApp(config, existingDb = null) {
     // 预检请求放行只读公共接口与原版 OTA 热更接口
     if (
       req.method === 'OPTIONS' &&
-      (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/') || pathname.startsWith('/api/originals/'))
+      (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/') || pathname.startsWith('/api/audio/') || pathname.startsWith('/api/originals/'))
     ) {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
@@ -104,7 +106,7 @@ export function createApp(config, existingDb = null) {
         const status = err instanceof HttpError ? err.status : 500;
         const code = err instanceof HttpError ? err.code : 'internal-error';
         const message = err instanceof HttpError ? err.message : '服务器内部错误';
-        if (!(err instanceof HttpError)) console.error('[dal-workshop]', err);
+        if (!(err instanceof HttpError)) console.error('[dal-workshop]', pathname.startsWith('/api/auth/') ? '登录服务异常' : err);
         if (!res.headersSent) {
           const payload = Buffer.from(JSON.stringify({ error: code, message, ...(err.extra || {}) }), 'utf8');
           res.writeHead(status, {
