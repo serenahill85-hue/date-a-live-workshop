@@ -111,7 +111,7 @@ async function legacyParts(host, ledger, inst, backups) {
   return parts;
 }
 
-export async function installedParts(host, ledger, inst, backups = modBackups(host, ledger)) {
+export async function installedParts(host, ledger, inst, backups = modBackups(host, ledger, {readOnly:true})) {
   if (!inst.parts) return legacyParts(host, ledger, inst, backups);
   if (!inst.parts.some(p => p.textIndex != null)) return inst.parts;
   const texts = (await backups.open(packageKey(inst.workId))).original;

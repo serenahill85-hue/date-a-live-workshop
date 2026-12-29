@@ -2,7 +2,8 @@
 import { $, $$, esc } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { isHidden, intimate } from '../lib/gallery.js';
-import { BUILTIN_AVATARS, BUILTIN_CGS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';
+import { BUILTIN_AVATARS, BUILTIN_MAP_COVERS } from '/shared/card-catalog.js';
+import { BUILTIN_CGS } from '/shared/cg-catalog.js';
 
 export async function renderOriginal(container) {
   container.innerHTML = `<div class="ws-skeleton" style="height:220px"></div>`;

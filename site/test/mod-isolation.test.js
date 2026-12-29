@@ -4,7 +4,6 @@ import { buildImportPlan, executeImportPlan, executeUninstallWork, planForBundle
 import { exportWork } from '../entry/src/bundle.js';
 import { createHash } from 'node:crypto';
 import { BACKUP_BOOK_NAME, loadCurrentLedger, loadLedger, saveLedger } from '../entry/src/store.js';
-import { applyOfficialOta, rollbackOfficialOta } from '../entry/src/ota.js';
 import { loadSpiritLibrary } from '../entry/src/spirits.js';
 
 function fixture() {
@@ -53,11 +52,11 @@ test('同名模组在两本主书分别安装、独立备份和卸载，共用�
   const spirit = { kind: 'spirit', op: 'add', data: { name: '星', background: '与{{user}}相识' } };
   await h.install('同一作品', [entry('甲内容'), spirit]);
   const first = await loadCurrentLedger(h.host);
-  await saveLedger(h.host, { ...first, ota: { appliedVersion: '1.9.1' } });
+  await saveLedger(h.host, { ...first, keep: '甲的设置' });
   h.change('乙');
   const second = await loadCurrentLedger(h.host);
   assert.deepEqual(second.installed, {});
-  assert.equal(second.ota, undefined);
+  assert.equal(second.keep, undefined);
   await h.install('同一作品', [entry('乙内容'), spirit]);
   const stored = h.books[BACKUP_BOOK_NAME];
   assert.equal(stored.filter(e=>e.name.startsWith('[backup] entry:')).length, 2);
@@ -68,38 +67,33 @@ test('同名模组在两本主书分别安装、独立备份和卸载，共用�
   assert.equal(h.books.甲[0].content, '甲原版');
   assert.equal(h.books.乙[0].content, '乙内容');
   assert.equal(loadSpiritLibrary(h.host)[0].spirit.background, '与{{user}}相识');
-  assert.equal(loadLedger(h.host).ota.appliedVersion, '1.9.1');
+  assert.equal(loadLedger(h.host).keep, '甲的设置');
   h.change('乙');
   await h.remove('同一作品');
   assert.equal(h.books.乙[0].content, '乙原版');
   assert.equal(loadSpiritLibrary(h.host).length, 0);
   assert.equal(h.books[BACKUP_BOOK_NAME].length, 0);
-  assert.equal(h.vars.dal_workshop.books.乙.ota, undefined);
+  assert.equal(h.vars.dal_workshop.books.乙.keep, undefined);
 });
 
-test('扁平旧台账仅由记录的主书或唯一旧快照认领，先写另一张卡不能抢走旧数据', async () => {
-  for (const source of ['bookName', 'record', 'snapshot', 'ambiguous', 'unknown']) {
-    const h = fixture();
-    const legacy = { installed: {}, ota: { appliedVersion: '1.9.1' } };
-    if (source === 'bookName') legacy.bookName = '甲';
-    if (source === 'record') legacy.installed.x = { records: [{ kind: 'entry', book: '甲' }] };
-    if (source === 'snapshot' || source === 'ambiguous') {
-      const names = source === 'snapshot' ? ['甲'] : ['甲', '乙'];
-      h.books[BACKUP_BOOK_NAME] = [{ name: '[ota-backup] snapshot', content: JSON.stringify({ frames: names.map(primaryBook => ({ primaryBook })) }) }];
-    }
-    h.vars.dal_workshop = legacy;
+test('扁平旧台账只按主书记录认领，其他卡不能抢走数据，未知归属原样保存',async()=>{
+  for(const source of ['bookName','record','ambiguous','unknown']){
+    const h=fixture();
+    const legacy={installed:{x:{records:[]}},keep:'旧设置'};
+    if (source==='bookName') legacy.bookName='甲';
+    if (source==='record') legacy.installed.x.records=[{kind:'entry',book:'甲'}];
+    if (source==='ambiguous') legacy.installed.x.records=['甲','乙'].map(book=>({kind:'entry',book}));
+    h.vars.dal_workshop=legacy;
     h.change('乙');
-    const second = await loadCurrentLedger(h.host);
-    assert.equal(second.ota, undefined);
-    h.books[BACKUP_BOOK_NAME] = [{ name: '[ota-backup] snapshot', content: JSON.stringify({ primaryBook: '乙' }) }];
-    await saveLedger(h.host, second);
+    const second=await loadCurrentLedger(h.host);
+    assert.deepEqual(second.installed,{});
+    await saveLedger(h.host,second);
     h.change('甲');
-    const first = await loadCurrentLedger(h.host);
-    if (source === 'unknown' || source === 'ambiguous') {
-      assert.equal(first.ota, undefined);
-      assert.deepEqual(h.vars.dal_workshop.unassigned, legacy);
-    } else assert.equal(first.ota.appliedVersion, '1.9.1', source);
-    assert.equal(h.vars.dal_workshop.books.乙.ota, undefined);
+    const first=await loadCurrentLedger(h.host);
+    if (source==='unknown'||source==='ambiguous'){
+      assert.deepEqual(first.installed,{});
+      assert.deepEqual(h.vars.dal_workshop.unassigned,legacy);
+    } else assert.equal(first.keep,'旧设置');
   }
 });
 
@@ -149,24 +143,6 @@ test('上层只停用条目时，先卸载下层应恢复原文并保留停用�
   assert.equal(h.books.甲[0].enabled, true);
 });
 
-test('多层模组同时遇到官方更新与回退，只替换最底层基线', async () => {
-  for (const rollback of [false, true]) {
-    const h = fixture();
-    await h.install('A', [entry('A 内容')]);
-    await h.install('B', [entry('B 内容')]);
-    await applyOfficialOta(h.host, {
-      original: { cardVersion: '1.9.3', label: '新版' },
-      entries: [{ name: '人物目录', data: entry('新版正文').data }],
-    });
-    await h.remove('A');
-    assert.equal(h.books.甲[0].content, 'B 内容');
-    if (rollback) await rollbackOfficialOta(h.host);
-    assert.equal(h.books.甲[0].content, 'B 内容');
-    await h.remove('B');
-    assert.equal(h.books.甲[0].content, rollback ? '甲原版' : '新版正文');
-  }
-});
-
 test('老版模组使用原名称备份，后来安装同一目标的模组仍能还原旧基线', async () => {
   const h = fixture();
   h.vars.dal_workshop = { installed: { A: { records: [{ kind: 'entry', op: 'replace', book: '甲', targetKey: '人物目录', name: '人物目录' }] } } };
@@ -214,7 +190,7 @@ test('已暂停的作品不遮挡官方改动，启用并卸载后恢复最新�
   const h=fixture();
   await h.install('A',[entry('A')]);
   await setWorkPaused(h.host,'A',true);
-  await applyOfficialOta(h.host,{original:{cardVersion:'1.9.3'}, entries:[{data:entry('新版原件').data}]});
+  h.books.甲[0].content='新版原件'; // 由工坊之外的更新器写入。
   assert.equal(h.books.甲[0].content,'新版原件');
   await setWorkPaused(h.host,'A',false);
   assert.equal(h.books.甲[0].content,'A');
@@ -367,4 +343,422 @@ test('暂停保留新增脚本的本机设置及正则手改，导出只发送�
   }
   await h.remove('mine');
   assert.equal((await h.host.getCharScripts()).length,1);
+});
+
+for (const [kind, get, save, part] of [
+  ['regex','getCharRegexes','saveCharRegexes',{id:'new-rx',script_name:'正则',find_regex:'/x/',replace_string:'新正则'}],
+  ['script','getCharScripts','saveCharScripts',{id:'new-sc',name:'脚本',content:'// 新脚本'}],
+]) {
+  test('P21 卸载按整表 ID 匹配，不误删前面的同名原件 ' + kind, async () => {
+    const h = fixture();
+    const original = await h.host[get]();
+    await h.install('plus', [{kind,op:'add',data:part}]);
+    assert.equal((await h.host[get]()).length, 2);
+    await h.remove('plus');
+    assert.deepEqual(await h.host[get](), original);
+  });
+
+  test('P21 已被玩家移除的新增项不按同名回退 ' + kind, async () => {
+    const h = fixture();
+    const original = await h.host[get]();
+    await h.install('plus', [{kind,op:'add',data:part}]);
+    await h.host[save](structuredClone(original));
+    await h.remove('plus');
+    assert.deepEqual(await h.host[get](), original);
+  });
+}
+
+test('P21 只停用的条目、正则与脚本在暂停和卸载时只还原开关，保留手改和本机配置', async () => {
+  const h = fixture();
+  await h.host.saveCharRegexes((await h.host.getCharRegexes()).map(row=>({...row,enabled:true})));
+  await h.host.saveCharScripts((await h.host.getCharScripts()).map(row=>({...row,enabled:true})));
+  const parts = [['entry','人物目录'],['regex','rx'],['script','sc']]
+    .map(([kind,targetKey])=>({kind,targetKey,op:'disable'}));
+  await h.install('switch', parts);
+  const assertRestored = async (value) => {
+    const rx = (await h.host.getCharRegexes())[0], sc = (await h.host.getCharScripts())[0];
+    assert.deepEqual(h.books.甲, [{uid:42,name:'人物目录',content:value,enabled:true}]);
+    assert.deepEqual([rx.enabled, rx.replace_string, sc.enabled, sc.content, sc.data.player], [true,value,true,value,value]);
+  };
+  for (const mode of ['暂停','卸载']) {
+    const [rx] = await h.host.getCharRegexes(), [sc] = await h.host.getCharScripts();
+    assert.deepEqual([h.books.甲[0].enabled,rx.enabled,sc.enabled],[false,false,false]);
+    h.books.甲[0].content = rx.replace_string = sc.content = sc.data.player = mode;
+    await h.host.saveCharRegexes([rx]);
+    await h.host.saveCharScripts([sc]);
+    if (mode === '暂停') {
+      await setWorkPaused(h.host, 'switch', true);
+      await assertRestored(mode);
+      await setWorkPaused(h.host, 'switch', false);
+    } else {
+      await h.remove('switch');
+      await assertRestored(mode);
+    }
+  }
+});
+
+function separateFixture() {
+  const h = fixture();
+  const additional = { 甲:new Set(), 乙:new Set() };
+  const current = async () => additional[(await names()).primary];
+  const names = h.host.getCharBookNames;
+  h.host.getCharBookNames = async () => ({...await names(),additional:[...await current()]});
+  h.host.bindAdditionalBook = async name => (await current()).add(name);
+  h.host.unbindAdditionalBook = async name => (await current()).delete(name);
+  h.host.api = name => name === 'getWorldbookNames' ? () => Object.keys(h.books) : null;
+  const install = (id, content, name = '同名条目', bookName = '扩展书') => executeImportPlan(h.host, buildImportPlan(h.host, {
+    work:{id, title:id, wbMode:'separate', bookName},
+    parts:[{kind:'entry',op:'add',data:{name,content,enabled:true}}],
+  }));
+  return {...h, additional, install};
+}
+
+test('P21 两张卡各装同名独立扩展书，不改对方的同名条目，卸载仅解绑本卡', async () => {
+  const h = separateFixture();
+  await h.install('demo','甲稿');
+  const [a] = h.additional.甲;
+  h.change('乙');
+  await h.install('demo','乙稿');
+  const [b] = h.additional.乙;
+  assert.equal(h.books[a][0].content,'甲稿');
+  assert.equal(h.books[b][0].content,'乙稿');
+  assert.notEqual(a,b);
+  h.change('甲');
+  await h.remove('demo');
+  assert.deepEqual([...h.additional.甲],[]);
+  assert.deepEqual([...h.additional.乙],[b]);
+  assert.equal(h.books[b][0].content,'乙稿');
+  h.change('乙');
+  await h.remove('demo');
+  assert.equal(h.books[b].length,0);
+});
+
+test('P21 现有绑定不是工坊的，最后一件作品卸载也不解除原有绑定', async () => {
+  const h = separateFixture();
+  h.additional.甲.add('扩展书');
+  h.books.扩展书 = [{name:'手工条目',content:'保留这行'}];
+  await h.install('A','甲','第一条');
+  await h.install('B','乙','第二条');
+  await h.remove('A');
+  await h.remove('B');
+  assert.deepEqual([...h.additional.甲],['扩展书']);
+  assert.deepEqual(h.books.扩展书,[{name:'手工条目',content:'保留这行'}]);
+});
+
+test('P21 老版共用同一物理扩展书或手动解绑后，卸载不再写这本书', async () => {
+  for (const shared of [true,false]) {
+    const h = separateFixture();
+    await h.install('old','初稿');
+    if (shared) {
+      h.vars.dal_workshop.books.乙 = structuredClone(h.vars.dal_workshop.books.甲);
+      h.vars.dal_workshop.books.乙.bookName = '乙';
+      h.additional.乙.add('扩展书');
+    } else h.additional.甲.delete('扩展书');
+    h.books.扩展书[0].content = '后来改的';
+    const before = structuredClone(h.books.扩展书);
+    await h.remove('old');
+    assert.deepEqual(h.books.扩展书,before);
+    if (shared) assert.ok(h.additional.乙.has('扩展书'));
+  }
+});
+
+test('P21 停用按指定 ID 选择同名脚本，卸载不重建手工删除项，不开启原本已关的正则',async()=>{
+  const h = fixture();
+  const original = (await h.host.getCharScripts())[0];
+  await h.host.saveCharScripts([original, {...original,id:'target',enabled:true}]);
+  await h.host.saveCharRegexes([{id:'rx',enabled:false,script_name:'正则',replace_string:'原版'}]);
+  await h.install('switch',[
+    {kind:'script',op:'disable',targetKey:'target',targetName:'脚本'},
+    {kind:'regex',op:'disable',targetKey:'rx'},
+  ]);
+  const scripts = await h.host.getCharScripts();
+  assert.deepEqual(scripts[0],original);
+  assert.equal(scripts[1].enabled,false);
+  await h.host.saveCharScripts([original]);
+  await h.remove('switch');
+  assert.deepEqual(await h.host.getCharScripts(),[original]);
+  assert.equal((await h.host.getCharRegexes())[0].enabled,false);
+});
+
+test('P21 仅改主书的独立包不会解绑任何现有扩展书，要求独立时也不能把新增内容混入主书',async()=>{
+  const h = separateFixture();
+  h.additional.甲.add('原有扩展');
+  await executeImportPlan(h.host, buildImportPlan(h.host, {
+    work:{id:'main',title:'甲',wbMode:'separate',bookName:'原有扩展'},parts:[entry('改主书')],
+  }));
+  await h.remove('main');
+  assert.deepEqual([...h.additional.甲],['原有扩展']);
+  const before = structuredClone(h.books.甲);
+  await h.install('same','我的内容','另一条','甲');
+  assert.deepEqual(h.books.甲,before);
+  assert.notEqual((await loadCurrentLedger(h.host)).installed.same.bookName,'甲');
+});
+
+test('P21 单件更新按原勾选匹配调序部件，显式改选仍生效，无匹配时保留旧安装', async () => {
+  const h = fixture();
+  const {attachHostBridge} = await import('../entry/src/bridge.js');
+  const siteOrigin = 'https://example.invalid';
+  const bundle = {work:{id:'demo',title:'我的作品',version:1},parts:[
+    {kind:'entry',op:'add',ord:0,name:'取这条',data:{name:'取这条',content:'第一稿'}},
+    {kind:'script',op:'add',ord:1,name:'不默认接收',data:{id:'sc-extra',name:'不默认接收',content:'// 测试'}},
+  ]};
+  await executeImportPlan(h.host, await planForBundle(h.host,bundle,[0]));
+  bundle.work.version = 2;
+  bundle.parts[0].data.content = '第二稿';
+  bundle.parts[0].ord = 1;
+  bundle.parts[1].ord = 0;
+  bundle.parts.reverse();
+  let onMessage, response;
+  const frame = {postMessage:msg=>{response=msg;}};
+  h.host.fetchJson = async () => structuredClone(bundle);
+  h.host.win.addEventListener = (type, fn)=>{onMessage=fn;};
+  attachHostBridge(h.host, {contentWindow:frame, confirmArmed:async()=>true}, {siteOrigin});
+  const update = async selectedOrds => {
+    await onMessage({origin:siteOrigin,source:frame,data:{ns:'dal-workshop',dir:'req',id:'update',action:'importWork',
+      payload:{workId:'demo',selectedOrds}}});
+    return response;
+  };
+  assert.equal((await update()).ok,true);
+  assert.equal(h.books.甲.at(-1).content,'第二稿');
+  assert.deepEqual((await h.host.getCharScripts()).map(s=>s.id),['sc']);
+  bundle.parts.pop();
+  assert.equal((await update()).ok,false);
+  assert.equal(h.books.甲.at(-1).content,'第二稿');
+  assert.equal((await update([0])).ok,true);
+  assert.deepEqual((await h.host.getCharScripts()).map(s=>s.id),['sc','sc-extra']);
+  assert.equal(h.books.甲.length,1);
+});
+
+test('P21 宿主确认等待和结束各通知一次，用户取消或异常不留悬挂计时器', async () => {
+  const {attachHostBridge} = await import('../entry/src/bridge.js');
+  for (const failed of [false,true]) {
+    const h = fixture();
+    await h.install('test',[entry('保留')]);
+    const messages = [];
+    const frame = {postMessage:msg=>messages.push(msg)};
+    const siteOrigin = 'https://example.invalid';
+    let onMessage;
+    h.host.win.addEventListener = (_,fn)=>{onMessage=fn;};
+    attachHostBridge(h.host,{contentWindow:frame,confirmArmed:async()=>{
+      assert.equal(messages.at(-1)?.waiting,true);
+      if (failed) throw Error('弹窗已关闭');
+      return false;
+    }},{siteOrigin});
+    await onMessage({origin:siteOrigin,source:frame,data:{ns:'dal-workshop',dir:'req',id:'demo',action:'uninstallWork',
+      pauseForConfirmation:true,payload:{workId:'test'}}});
+    assert.deepEqual(messages.map(m=>[m.dir,m.id,m.waiting]),
+      [['confirm','demo',true],['confirm','demo',false],['res','demo',undefined]]);
+    assert.equal(messages.at(-1).ok,!failed);
+    assert.equal(h.books.甲[0].content,'保留');
+  }
+});
+
+test('P21 卸载确认期间切换主书，不动新书上的同一件作品', async () => {
+  const {attachHostBridge} = await import('../entry/src/bridge.js');
+  const h = fixture();
+  await h.install('demo',[entry('甲稿')]);
+  h.change('乙');
+  await h.install('demo',[entry('乙稿')]);
+  h.change('甲');
+  let onMessage, response;
+  const frame = {postMessage:msg=>{response=msg;}};
+  const siteOrigin = 'https://example.invalid';
+  h.host.win.addEventListener = (_,fn)=>{onMessage=fn;};
+  attachHostBridge(h.host,{contentWindow:frame,confirmArmed:async()=>{h.change('乙');return true;}},{siteOrigin});
+  await onMessage({origin:siteOrigin,source:frame,data:{ns:'dal-workshop',dir:'req',id:'one',action:'uninstallWork',
+    payload:{workId:'demo'}}});
+  assert.equal(response.ok,false);
+  assert.equal(h.books.甲[0].content,'甲稿');
+  assert.equal(h.books.乙[0].content,'乙稿');
+  assert.ok((await loadCurrentLedger(h.host)).installed.demo);
+});
+
+test('P21 同名扩展在另一张卡落地、暂停、恢复和导出时不暴露主书私名',async()=>{
+  const h = separateFixture();
+  await h.install('A','甲稿');
+  h.change('乙');
+  await h.install('B','第二稿');
+  const [book] = h.additional.乙;
+  await setWorkPaused(h.host,'B',true);
+  assert.equal(h.additional.乙.size,0);
+  await setWorkPaused(h.host,'B',false);
+  assert.deepEqual([...h.additional.乙],[book]);
+  assert.equal(h.books[book][0].content,'第二稿');
+  const exported = await exportWork(h.host,'B');
+  assert.ok(!exported.work.bookName.includes('乙'),exported.work.bookName);
+});
+
+test('P21 玩家已绑定的现有书未经工坊认领，用同名扩展也不能替换其中的同名原文',async()=>{
+  const h = separateFixture();
+  h.additional.甲.add('扩展书');
+  const own = [{name:'同名条目',content:'玩家原文'}];
+  h.books.扩展书 = structuredClone(own);
+  await h.install('A','模组');
+  assert.deepEqual(h.books.扩展书,own);
+  const local = [...h.additional.甲].find(name=>name!=='扩展书');
+  assert.equal(h.books[local][0].content,'模组');
+  await h.install('B','另一件','不同条目');
+  await h.remove('A');
+  assert.equal(h.books[local][0].content,'另一件');
+  assert.equal(h.additional.甲.has(local),true);
+  await h.remove('B');
+  assert.deepEqual([...h.additional.甲],['扩展书']);
+  assert.deepEqual(h.books.扩展书,own);
+});
+
+const previous = '约会大作战P-v2.0.6-Gal', current = '约会大作战P-v2.1.0-Gal';
+function newEdition() {
+  const h = fixture();
+  h.books[previous] = structuredClone(h.books.甲);
+  h.books[current] = structuredClone(h.books.甲);
+  h.change(previous);
+  return h;
+}
+const extraEntry = name => ({ kind:'entry', op:'add', data:{name,content:name+'的正文'} });
+
+test('P21 跨版只迁移同系列最近旧版的原勾选，离线包可用，不动旧书、同 ID 和同名手改',async()=>{
+  const h = newEdition();
+  for (const other of ['其他卡P-v2.0.9','约会大作战P-v2.10.0','约会大作战P-v2.0.1']) {
+    h.change(other);
+    h.books[other] = structuredClone(h.books.甲);
+    await h.install('其他'+other, [extraEntry('勿迁')]);
+  }
+  h.change(previous);
+  const mixed = buildImportPlan(h.host, {work:{id:'local:one',version:1,title:'本机故事'},
+    parts:[extraEntry('本机故事'), {kind:'script',op:'add',data:{name:'未选脚本',id:'xx',content:'1'}}]}, [0]);
+  await executeImportPlan(h.host, {...mixed,local:true});
+  await h.install('已装',[extraEntry('已装旧版')]);
+  await h.install('冲突',[extraEntry('同名')]);
+  await h.install('原件不同',[entry('旧版改写')]);
+  h.change(current);
+  await h.install('已装',[extraEntry('已装当前版')]);
+  h.books[current][0].content = '新版自改';
+  h.books[current].push({name:'同名',content:'当前手改'});
+  const before = structuredClone(h.vars.dal_workshop.books[previous]), original = structuredClone(h.books[previous]);
+  const { managementInfo, migrateWorks } = await import('../entry/src/management.js');
+  const { migration } = await managementInfo(h.host, await loadCurrentLedger(h.host));
+  assert.deepEqual(migration,{source:previous,count:3});
+  const confirmations = [];
+  const result = await migrateWorks(h.host,{confirmArmed:opts=>{confirmations.push(opts); return true;}},current,previous);
+  assert.equal(result.count,1);
+  assert.equal(result.failures.length,2);
+  assert.equal(confirmations.length,1);
+  assert.deepEqual(h.vars.dal_workshop.books[previous],before);
+  assert.deepEqual(h.books[previous],original);
+  assert.equal(loadLedger(h.host).installed['local:one'].local,true);
+  assert.deepEqual(h.books[current].map(row=>row.content),['新版自改','已装当前版的正文','当前手改','本机故事的正文']);
+  assert.deepEqual((await h.host.getCharScripts()).map(row=>row.id),['sc']);
+  await h.remove('local:one');
+  assert.deepEqual(h.books[previous],original);
+});
+
+test('P21 跨版沿用旧勾选且不占用旧扩展书，取消或确认时切卡均无写入', async()=>{
+  const h = newEdition();
+  h.host.bindAdditionalBook = async () => {};
+  const work = {id:'outside',version:1,title:'扩展',wbMode:'separate',bookName:'外置'};
+  await executeImportPlan(h.host,buildImportPlan(h.host,{work,parts:[extraEntry('外置设定')]}));
+  const original = structuredClone(h.books);
+  h.change(current);
+  const { migrateWorks } = await import('../entry/src/management.js');
+  const migrate = confirmArmed => migrateWorks(h.host,{confirmArmed},current,previous);
+  assert.equal((await migrate(()=>false)).cancelled,true);
+  await assert.rejects(migrate(()=>{h.change('甲');return true;}),/切换|已变化/);
+  assert.deepEqual(h.books,original);
+  h.change(current);
+  assert.equal((await migrate(()=>true)).count,1);
+  assert.deepEqual(h.books.外置,original.外置);
+  assert.notEqual(loadLedger(h.host).installed.outside.bookName,'外置');
+});
+
+test('P21 缺原件备份才可仅清记录，取消或操作后书、正则、脚本和其他已装均保留',async()=>{
+  const h=fixture();
+  await h.install('缺备份',partsOf('混合'));
+  await h.install('保留',[extraEntry('保留')]);
+  const { managementInfo, clearRecord } = await import('../entry/src/management.js');
+  const clear = yes => clearRecord(h.host,{confirmArmed:opts=>{assert.match(opts.actionLabel,/仅清记录/);return yes;}},'甲','缺备份');
+  await assert.rejects(clear(true),/备份完好|没有缺失/);
+  h.books[BACKUP_BOOK_NAME] = h.books[BACKUP_BOOK_NAME].filter(e=>!e.name.startsWith('[backup] entry:'));
+  const snapshot = async()=>structuredClone([h.books,await h.host.getCharRegexes(),await h.host.getCharScripts()]);
+  const before=await snapshot();
+  assert.deepEqual((await managementInfo(h.host,await loadCurrentLedger(h.host))).missingBackups,['缺备份']);
+  await assert.rejects(h.remove('缺备份'),/原件备份/);
+  assert.equal((await clear(false)).cancelled,true);
+  assert.ok(loadLedger(h.host).installed.缺备份);
+  assert.equal((await clear(true)).ok,true);
+  assert.deepEqual(Object.keys(loadLedger(h.host).installed),['保留']);
+  assert.deepEqual(await snapshot(),before);
+});
+
+test('P21 作品事务和官方更新互斥，排队时已切书则中止，不把旧计划装到新卡',async()=>{
+  const h=fixture();
+  const {withCardWriteLock}=await import('../shared/card-write-lock.js');
+  let release;
+  const pending = withCardWriteLock(h.host.win,()=>new Promise(resolve=>{release=resolve;}));
+  const importJob = h.install('排队',[extraEntry('延后')]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.vars,{});
+  h.change('乙');
+  release();
+  await pending;
+  await assert.rejects(importJob,/切换|已变化/);
+  assert.deepEqual(h.vars,{});
+  await h.install('正常',[extraEntry('正常')]);
+  assert.equal(h.books.乙.at(-1).name,'正常');
+});
+
+test('P21 上版公开作品包丢失时重取只传作品 ID，按原勾选重排，找不到同一选项不扩大导入', async()=>{
+  const {migrateWorks}=await import('../entry/src/management.js');
+  const h=newEdition();
+  await h.install('first',[extraEntry('原勾选')]);
+  await h.install('second',[extraEntry('消失的选项')]);
+  h.books[BACKUP_BOOK_NAME]=[];
+  h.change(current);
+  const requests=[];
+  h.host.fetchJson=async (...args)=>{
+    requests.push(args);
+    const id=args[0].split('/').at(-2);
+    return {work:{id,title:id,version:2},parts:[
+      {kind:'script',op:'add',data:{id:'new',name:'意外脚本',content:'code'}},extraEntry('原勾选'),
+    ]};
+  };
+  const result=await migrateWorks(h.host,{confirmArmed:()=>true},current,previous,'https://workshop.example');
+  assert.equal(result.count,1);
+  assert.equal(result.failures.length,1);
+  assert.deepEqual(requests,['first','second'].map(id=>['https://workshop.example/api/works/'+id+'/bundle']));
+  assert.equal(loadLedger(h.host).installed.first.version,'2');
+  assert.equal(h.books[current].at(-1).name,'原勾选');
+  assert.equal((await h.host.getCharScripts()).some(row=>row.id==='new'),false);
+});
+
+test('P21 迁移不在当前脚本文件夹外另建同 ID 副本，已有个人设置与通讯录不被旧模板重置',async()=>{
+  const h=newEdition();
+  const {migrateWorks}=await import('../entry/src/management.js');
+  const spirit={kind:'spirit',op:'add',data:{name:'日向',background:'未经修改'}};
+  await h.install('star',[spirit]);
+  await h.install('scripts',[{kind:'script',op:'add',data:{id:'collision',name:'扩展',content:'上一版'}}]);
+  const folder=[{type:'folder',name:'本机脚本',scripts:[{type:'script',id:'collision',name:'扩展',content:'本机',data:{mine:true}}]}];
+  await h.host.saveCharScripts(structuredClone(folder));
+  h.vars.dal_workshop_spirits[0].spirit.background='手改简介';
+  h.change(current);
+  const result=await migrateWorks(h.host,{confirmArmed:()=>true},current,previous);
+  assert.equal(result.count,1);
+  assert.equal(result.failures.length,1);
+  assert.deepEqual(await h.host.getCharScripts(),folder);
+  assert.equal(loadSpiritLibrary(h.host)[0].spirit.background,'手改简介');
+});
+
+test('迁移能读 Gal、补丁、预览和预发布后缀，按数字顺序选最近上一版',async()=>{
+ const {managementInfo}=await import('../entry/src/management.js');
+ const label=v=>'约会大作战P-v'+v;
+ for(const [target,older] of [['2.1.1-Gal','2.1.0-p10-Gal'],['2.1.0-p2','2.1.0-Gal-p1'],
+    ['2.1.0-Gal','2.1.0-rc.2-Gal'],['2.1.0-rc.1','2.1.0-Gal预览版'],['2.1.0预览版','2.1.0-beta.11-Gal'],
+    ['2.1.0-beta.2-Gal','2.1.0-beta-Gal'],['2.1.0-rc','2.1.0-beta1']]){
+   const h=fixture();
+   for(const v of ['2.0.6-Gal',older,'2.1.0-Gal-假存档','2.2.0-beta.1','2.1.0-p11']){
+     h.change(label(v));h.books[label(v)]=structuredClone(h.books.甲);await h.install('已有',[extraEntry('其他')]);
+   }
+   h.change(label(target));h.books[label(target)]=structuredClone(h.books.甲);
+   const info=await managementInfo(h.host,await loadCurrentLedger(h.host));
+   assert.equal(info.migration.source,label(target==='2.1.1-Gal'?'2.1.0-p11':older),target);
+ }
 });

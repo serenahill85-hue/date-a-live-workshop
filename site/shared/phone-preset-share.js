@@ -29,8 +29,9 @@ export function sharePreset(preset) {
     for (const key of ['forbid_overrides','system_prompt']) if (typeof row?.[key] === 'boolean') p[key] = row[key];
     const m = row?.material;
     if (m) p.material = {
-      mode:m.mode === 'custom' ? 'custom' : 'auto', before:text(m.before), after:text(m.after), text:text(m.text),
-      messages:Array.isArray(m.messages) ? m.messages.map(v => ({
+      mode:m.mode === 'custom' ? 'custom' : 'auto', before:text(m.before), after:text(m.after),
+      text:m.mode === 'custom' ? text(m.text) : '',
+      messages:m.mode === 'custom' && Array.isArray(m.messages) ? m.messages.map(v => ({
         role:text(v?.role,'user'), content:text(v?.content), ...(text(v?.name) ? {name:v.name} : {})
       })) : []
     };

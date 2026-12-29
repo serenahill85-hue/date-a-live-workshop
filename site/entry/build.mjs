@@ -117,12 +117,23 @@ export function buildEntryScriptObject(siteOrigin = process.env.PUBLIC_ORIGIN ||
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  const origin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790';
-  const scriptObj = buildEntryScriptObject(origin);
-  const outDir = join(siteRoot, 'dist');
-  mkdirSync(outDir, { recursive: true });
+export function buildEntryArtifacts(origin, outputRoot = dirname(siteRoot), check = false) {
+  const script = buildEntryScriptObject(origin);
+  const outDir = join(outputRoot, 'site', 'dist');
   const outPath = join(outDir, '酒馆助手脚本-约战创意工坊.json');
-  writeFileSync(outPath, `${JSON.stringify(scriptObj, null, 2)}\n`, 'utf8');
-  console.log(`[build:entry] 已生成 ${outPath} (${(scriptObj.content.length / 1024).toFixed(1)} KB, SITE_ORIGIN=${origin})`);
+  const content = JSON.stringify(script,null,2)+'\n';
+  if (check) {
+    if (readFileSync(outPath,'utf8') !== content) throw Error('工坊入口与源码不一致 ' + outPath);
+  } else {
+    mkdirSync(outDir,{recursive:true});
+    writeFileSync(outPath,content,'utf8');
+  }
+  return {outPath,bytes:Buffer.byteLength(script.content)};
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  const check = process.argv.includes('--check');
+  const dest = process.argv.indexOf('--out-root');
+  const res = buildEntryArtifacts(undefined,dest>0 ? resolve(process.argv[dest+1]) : undefined,check);
+  console.log('[build:entry] '+(check?'核验通过 ':'已生成 ')+res.outPath+' '+res.bytes+' 字节');
 }

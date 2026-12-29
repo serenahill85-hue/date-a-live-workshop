@@ -137,7 +137,7 @@ if (Array.isArray(embeddedCat?.BUILTIN_AVATARS) && embeddedCat.BUILTIN_AVATARS.l
   }
   const seenRel = new Set();
   for (const [presetKey, label, fullUrl] of catalog.ALL_SPIRIT_AVATAR_PRESETS || []) {
-    const rel = String(fullUrl).replace('https://birdimage.kdns.fr/PicGo/DateaLive/panel/', '');
+    const rel = String(fullUrl).replace('panel/', '');
     const segs = String(label).split('·');
     seenRel.add(rel);
     builtInAvatars.push({
@@ -150,7 +150,7 @@ if (Array.isArray(embeddedCat?.BUILTIN_AVATARS) && embeddedCat.BUILTIN_AVATARS.l
   }
   for (const [presetKey, label, fullUrl] of catalog.PLAYER_AVATAR_PRESETS || []) {
     if (!presetKey.startsWith('preset:') || !fullUrl.startsWith('https://')) continue;
-    const rel = String(fullUrl).replace('https://birdimage.kdns.fr/PicGo/DateaLive/panel/', '');
+    const rel = String(fullUrl).replace('panel/', '');
     if (seenRel.has(rel)) continue;
     seenRel.add(rel);
     const segs = String(label).split('·');

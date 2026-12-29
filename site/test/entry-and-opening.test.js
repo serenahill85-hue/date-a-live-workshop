@@ -1,25 +1,28 @@
 // 卡内入口脚本（原子导入/安全卸载/留档保护/双写钩子/TT 4 点兼容）与开场建档编译产物测试。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
 import { createHash } from 'node:crypto';
 import { buildEntryScriptObject } from '../entry/build.mjs';
+import { buildOpeningArtifacts } from '../../tools/build-opening.mjs';
 import { buildImportPlan, executeImportPlan, executeUninstallWork } from '../entry/src/core.js';
-import { attachHostBridge } from '../entry/src/bridge.js';
-import { checkOfficialOta, fetchOfficialOtaDelta, getOtaStatus, isHostGenerating } from '../entry/src/ota.js';
+import { attachHostBridge, importBundle } from '../entry/src/bridge.js';
+import { managementInfo } from '../entry/src/management.js';
 import { BACKUP_BOOK_NAME, loadCurrentLedger } from '../entry/src/store.js';
 import { BUILTIN_AVATARS } from '../shared/card-catalog.js';
+import { MEDIA_ORIGINS } from '../shared/media-origins.js';
 import { avatarKey, normalizeEntry, normalizeRegex, normalizeSpirit, workHashInput } from '../shared/parts.js';
 import { extractFromCard } from '../entry/src/extract.js';
 import { upsertLibrarySpirit } from '../entry/src/spirits.js';
 import { createStHost } from '../entry/src/host.js';
 import { startWorkshopEntry } from '../entry/src/main.js';
 import { applyRuntimeMediaHooks } from '../entry/src/media.js';
-import { applyOfficialOta, classifyOtaEntryChanges, collectLocalCardHashes, resolveEffectiveCardVersion, rollbackOfficialOta, sha256Hex } from '../entry/src/ota.js';
+import { sha256Hex } from '../shared/digest.js';
 import { loadSpiritLibrary } from '../entry/src/spirits.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -104,7 +107,7 @@ function createMockHostEnvironment() {
   return { host: createStHost(mockWin), mockWin, vars, books };
 }
 
-test('封面查新和工坊检查不会给尚在导入的主书或备份书写入空数组', async () => {
+test('工坊检查不会给尚在导入的主书或备份书写入空数组',async()=>{
   const main = '约会大作战·主书';
   for (const situation of ['names-late', 'empty', 'unavailable', 'unbound', 'names-api-missing']) {
     const {host, mockWin, books} = createMockHostEnvironment();
@@ -119,17 +122,15 @@ test('封面查新和工坊检查不会给尚在导入的主书或备份书写�
     for (const key of ['createWorldbook', 'replaceWorldbook', 'updateWorldbookWith']) th[key] = (...args) => calls.push([key, args[0]]);
     mockWin.SillyTavern = {getContext:()=>({loadWorldInfo:()=>({entries:{}}), saveWorldInfo:(n)=>calls.push(['disk',n])})};
     host.fetchJson = () => { calls.push(['network']);return {hasUpdate:true}; };
-    const result = await checkOfficialOta(host, 'https://example.test');
-    assert.equal(result.hasUpdate, false, situation);
-    assert.match(result.blockedReason,/主世界书|导入角色卡的世界书/);
-    await assert.rejects(fetchOfficialOtaDelta(host,'https://example.test'),/主世界书|导入角色卡的世界书/);
-    await assert.rejects(applyOfficialOta(host,makeSampleOtaDelta('1.9.4')), /主世界书|导入角色卡的世界书/);
+    const ledger=await loadCurrentLedger(host);
+    ledger.installed.one={records:[{kind:'entry',op:'replace',name:'原件',targetKey:'原件'}]};
+    await managementInfo(host,ledger);
     assert.deepEqual(calls,[],situation);
     assert.deepEqual(books,before);
   }
 });
 
-test('书名列表延迟后恢复时，查新重读主书，不用空结果替代玩家资料', async () => {
+test('书名列表延迟后恢复时，发布台重读主书，不用空结果替代玩家资料', async () => {
   const {host, mockWin, books} = createMockHostEnvironment();
   const th = mockWin.TavernHelper, primary = Object.keys(books)[0];
   let visible = false;
@@ -137,24 +138,18 @@ test('书名列表延迟后恢复时，查新重读主书，不用空结果替�
   const saved = structuredClone(books);
   const writes = [];
   th.createWorldbook = name => writes.push(name);
-  host.fetchJson = (_url, init) => {
-    const {hashes} = JSON.parse(init.body);
-    assert.equal(Object.keys(hashes.entries).length,1);
-    return {hasUpdate:true, current:{cardVersion:'1.9.4'}};
-  };
-  const check = () => checkOfficialOta(host,'https://example.test');
-  assert.match((await check()).blockedReason,/主世界书/);
+  await assert.rejects(extractFromCard(host),/主世界书/);
   visible = true;
-  assert.equal((await check()).hasUpdate,true);
+  assert.equal((await extractFromCard(host)).items.length,1);
   assert.deepEqual(writes,[]);
   assert.deepEqual(books,saved);
 });
 
-test('真实助手深合并变量时，回退删除本书 OTA 台账，其他全局变量与其他书不动', async () => {
+test('真实助手深合并变量时，删除本书安装记录，其他全局变量与其他书不动',async()=>{
   const { host, mockWin, vars } = createMockHostEnvironment();
   vars.unrelated = { keep: true };
-  vars.dal_workshop = { books: { A: { ota: { appliedVersion: '1.9.3' } }, B: { keep: 1 } } };
-  mockWin.TavernHelper.insertOrAssignVariables = () => assert.fail('深合并会残留旧 ota 字段');
+  vars.dal_workshop = { books: { A: { installed: { old:{} } }, B: { keep: 1 } } };
+  mockWin.TavernHelper.insertOrAssignVariables = () => assert.fail('深合并会残留旧记录');
   mockWin.TavernHelper.updateVariablesWith = async (fn, options) => {
     assert.deepEqual(options, { type: 'global' });
     Object.assign(vars, fn(structuredClone(vars)));
@@ -164,23 +159,24 @@ test('真实助手深合并变量时，回退删除本书 OTA 台账，其他全
   assert.deepEqual(vars, { unrelated: { keep: true }, dal_workshop: next });
 });
 
-test('助手跨 iframe 返回的正则主副触发词，经 OTA 快照、同版重刷和回退后仍可触发', async () => {
+test('助手跨 iframe 返回的正则主副触发词，经模组安装、重装和卸载后仍可触发', async () => {
   const { host, books } = createMockHostEnvironment();
   const [main, second] = runInNewContext(String.raw`[/\bAST\b/, /\bDEM\b/i]`);
   const strategy = { type: 'selective', keys: ['原词', main], keys_secondary: { logic: 'and_any', keys: [second] } };
   const book = '约会大作战·主书';
   books[book].push({ name: '普通条目', uid: 10, enabled: true, strategy, content: '测试' });
-  const delta = { original: { cardVersion: '1.9.3' }, entries: [{ data: { uid: 20, name: '新条目', content: '新正文' } }] };
+  const install = ()=>executeImportPlan(host,buildImportPlan(host,{work:{id:'one'},parts:[
+    {kind:'entry',op:'add',data:{name:'新条目',content:'新正文'}}]}));
   const check = () => {
     const saved = books[book].find(e => e.uid === 10);
     assert.deepEqual(saved.strategy.keys, ['原词', String(main)]);
     assert.deepEqual(saved.strategy.keys_secondary, { logic: 'and_any', keys: [String(second)] });
   };
-  await applyOfficialOta(host, delta);
+  await install();
   check();
-  await applyOfficialOta(host, delta);
+  await install();
   check();
-  await rollbackOfficialOta(host);
+  await executeUninstallWork(host,'one');
   check();
   assert.equal(strategy.keys[1], main);
 });
@@ -282,7 +278,7 @@ test('入口原子导入与卸载：保留玩家条目开关、原样还原备�
 });
 
 test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡零 DOM 挂载、未装扩展零改写原卡钩子、行内 display:none 防吞点击', () => {
-  const built = buildEntryScriptObject('https://datealive.kdns.fr');
+  const built = buildEntryScriptObject(MEDIA_ORIGINS.workshop);
   // 严禁在可执行代码中调用 replaceScriptButtons（仅允许注释说明），否则会触发 16MB 角色扩展反复保存与脚本死循环重载
   const codeWithoutComments = built.content.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.equal(codeWithoutComments.includes('replaceScriptButtons'), false, '入口打包产物绝不可包含 replaceScriptButtons 调用');
@@ -398,19 +394,19 @@ test('防卡死回归：入口脚本严禁调用 replaceScriptButtons、进卡�
   assert.equal(appendedNodes[0].style.getPropertyValue('display'), 'none');
   assert.equal(appendedNodes[0].style.getPropertyPriority('display'), 'important');
 
-  // 3) 测试完整 CDN URL 头像替换匹配
+  // 3) 相对路径、新旧完整 URL 及传统面板相对键都应命中同一替换项。
   applyRuntimeMediaHooks(createStHost(scriptWin), {
     avatars: { replacedDefaults: { 时崎狂三: '/user/images/dal-workshop/custom-kurumi.webp' }, extras: [] },
     cgs: [],
   });
-  assert.equal(
-    hostWin.__DAL_ART_URL__('https://birdimage.kdns.fr/PicGo/DateaLive/panel/chat-avatars/compact/kurumi_winter-54a854e798.webp'),
-    '/user/images/dal-workshop/custom-kurumi.webp',
-  );
-  assert.equal(
-    hostWin.__DAL_ART_URL__('https://birdimage.kdns.fr/PicGo/DateaLive/panel/chat-avatars/compact/tohka_winter-1d9c51426e.webp'),
-    'packaged:https://birdimage.kdns.fr/PicGo/DateaLive/panel/chat-avatars/compact/tohka_winter-1d9c51426e.webp',
-  );
+  const target=BUILTIN_AVATARS.find(a=>a.roleName==='时崎狂三').relFile;
+  const other=BUILTIN_AVATARS.find(a=>a.roleName==='夜刀神十香').relFile;
+  for (const prefix of [MEDIA_ORIGINS.cdn+'panel/', 'panel/', '']) {
+    assert.equal(hostWin.__DAL_ART_URL__(prefix + target), '/user/images/dal-workshop/custom-kurumi.webp');
+    assert.equal(hostWin.__DAL_ART_URL__(prefix + other), 'packaged:' + prefix + other);
+  }
+  const external='https://external.invalid/panel/'+target;
+  assert.equal(hostWin.__DAL_ART_URL__(external), 'packaged:'+external);
 
   lifecycle.get('pagehide')();
   cleanup();
@@ -469,189 +465,123 @@ test('角色 + 世界书条目一体化导入与卸载：同时写入开场角�
   assert.equal(books['约会大作战·主书'].some(e => e.name === '流萤'), false);
 });
 
-test('开场建档编译产物完整性：P1 双排按钮、创意工坊入口与读取存档均已就绪', () => {
-  const previewHtml = readFileSync(join(repoRoot, 'preview', 'opening-preview.html'), 'utf8');
+test('工坊预览直接拼接主卡同步的运行模块、桥接与启动代码，两个预览入口一致', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dal-opening-preview-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { previewPath } = buildOpeningArtifacts('http://localhost:8790', root);
+  const previewHtml = readFileSync(previewPath, 'utf8');
+  assert.ok(previewHtml === readFileSync(join(root, 'site/web/opening-preview.html'), 'utf8'));
   assert.ok(previewHtml.includes('dal-title-subactions'), '预览页应包含 P1 双排副操作栏样式');
   assert.ok(previewHtml.includes('DALWorkshop'), '预览页应内联卡内工坊入口桥接层');
-  const rxTxt = readFileSync(join(repoRoot, 'opening', 'dist', 'regex14-replace.txt'), 'utf8');
-  assert.ok(rxTxt.startsWith('```html\n<!DOCTYPE html>'));
-  const b64 = /base64,([A-Za-z0-9+/=]+)/.exec(rxTxt)?.[1];
+  const b64 = /<script src="data:text\/javascript;charset=utf-8;base64,([A-Za-z0-9+/=]+)"/.exec(previewHtml)?.[1];
   assert.ok(b64);
   const decoded = Buffer.from(b64, 'base64').toString('utf8');
+  const chunks = ['base/runtime.modules.js', 'workshop-bridge.js', 'base/runtime.boot.js']
+    .map(name => readFileSync(join(repoRoot, 'opening', name), 'utf8'));
+  assert.ok(decoded.endsWith(chunks.join('\n;\n')), '预览不应夹带工坊旧启动脚本或第二份手写桥接');
+  const config = {};
+  runInNewContext(decoded.slice(0,decoded.indexOf(chunks[0])), {window:config});
+  assert.deepEqual({...config.DALMediaOrigins}, MEDIA_ORIGINS, '媒体配置须在运行模块之前可用');
+  assert.equal(decoded.split('window.DALOpeningWorkshopExt =').length, 2);
+  new Function(decoded);
   assert.ok(decoded.includes('DALOpeningWorkshopExt'));
   assert.ok(decoded.includes('btnOpenWorkshop'));
   assert.ok(decoded.includes('btnOpenSaves'));
   assert.ok(decoded.includes('dalP2WorkshopGroup'));
-  assert.ok(decoded.includes('probeCoverOta'), '开场页应包含官方 OTA 热更角标探测');
+  assert.ok(decoded.includes('btnOpenUpdates') && decoded.includes('dal-updates-changed'));
+  assert.ok(!decoded.includes('probeCoverOta'));
 });
 
-test('方案 A 主卡一键落盘热更：纯 JS SHA-256 一致、保护 [本局] 5 槽与章节开关、生成期拦截脚本覆写、支持完整回退', async () => {
-  for (const sample of ['', 'dal-ota-1.8.0', '约会大作战P-v1.8 · 崇宫澪万象圣堂✨'.repeat(12)]) {
+function mountOpeningBridge() {
+  const storage = new Map(), listeners = new Map(), timers = new Set(), nodes = new Map();
+  let id = 0;
+  function element() {
+    return {
+      addEventListener(type, fn) { this[type] = fn; },
+      removeEventListener(type, fn) { if (this[type] === fn) delete this[type]; },
+      appendChild() {}, after() {}, setAttribute() {}, querySelector() { return null; },
+    };
+  }
+  const document = {
+    body: element(), createElement: element, querySelector() { return null; },
+    getElementById(key) {
+      if (!nodes.has(key)) nodes.set(key, element());
+      return nodes.get(key);
+    },
+  };
+  const win = {
+    prompt: () => '新模板',
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
+    setTimeout() { timers.add(++id); return id; },
+    clearTimeout(timer) { timers.delete(timer); },
+  };
+  win.window = win;
+  win.DALMediaOrigins = MEDIA_ORIGINS;
+  const modules = readFileSync(join(repoRoot, 'opening/base/runtime.modules.js'), 'utf8');
+  const bridge = readFileSync(join(repoRoot, 'opening/workshop-bridge.js'), 'utf8');
+  runInNewContext(modules + '\n;\n' + bridge, win);
+  win.DALOpeningWorkshopExt.mount({
+    window: win, document, core: win.DALOpeningCore, lifetime: win.DALOpeningLifetime,
+    getDraft: () => ({ world: 'shido-in', customSpirits: [] }),
+  });
+  return { storage, listeners, timers, nodes };
+}
+
+test('工坊开场离线保存满 30 份时保留旧模板并提示', async () => {
+  const { storage, nodes } = mountOpeningBridge();
+  const key = 'dal-saves-backup:v1';
+  const before = JSON.stringify({ slots: Array.from({ length: 30 }, (_, i) => ({ id: 'old-' + i })) });
+  storage.set(key, before);
+  nodes.get('btnP7SaveSlot').click();
+  await new Promise(setImmediate);
+  assert.ok(storage.get(key) === before, '不能把最早的存档挤掉');
+  assert.match(nodes.get('openingSendStatus').textContent, /已满 30/);
+});
+
+test('工坊开场随页面缓存暂停与恢复，真正退出后清除定时器和监听', () => {
+  const { listeners, timers } = mountOpeningBridge();
+  listeners.get('dal-workshop-changed')();
+  assert.ok(timers.size > 0);
+  listeners.get('pagehide')({ persisted: true });
+  assert.equal(timers.size, 0);
+  listeners.get('pageshow')({ persisted: true });
+  listeners.get('dal-workshop-changed')();
+  assert.ok(timers.size > 0);
+  listeners.get('pagehide')({ persisted: false });
+  assert.equal(timers.size, 0);
+  assert.equal(listeners.size, 0);
+});
+
+test('工坊原件比对的纯 JS SHA-256 与 Node 一致',()=>{
+  for (const sample of ['', 'dal-workshop-v1', '约会大作战P-v1.8 · 崇宫澪万象圣堂✨'.repeat(12)]) {
     const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
     assert.equal(sha256Hex(sample), expected);
   }
-
-  const { host, mockWin, books } = createMockHostEnvironment();
-  mockWin.SillyTavern = {
-    getContext: () => ({ characterId: 0, characters: [{ data: { character_version: '1.8.0' } }] }),
-  };
-  books['约会大作战·主书'].push({
-    name: '[本局] 玩家资料',
-    enabled: true,
-    strategy: { type: 'constant', keys: [] },
-    position: { type: 'before_character_definition', order: 1 },
-    content: '玩家本局私密建档内容',
-  });
-  await host.saveCharRegexes([
-    {
-      id: 'rx-open',
-      script_name: '约战·显示开场建档页',
-      enabled: true,
-      find_regex: '/open/',
-      replace_string: 'v1.8.0-html',
-      trim_strings: [],
-      source: { ai_output: true },
-      destination: { display: true },
-    },
-  ]);
-  await host.saveCharScripts([
-    {
-      type: 'script',
-      id: 'dal-panel-terminal-v2',
-      name: '约会大作战 · 全息终端与正文演出面板',
-      enabled: true,
-      content: '// panel v1.8.0',
-      data: {},
-    },
-  ]);
-
-  const localHashes = await collectLocalCardHashes(host);
-  assert.ok(localHashes.entries['[角色] 时崎狂三']);
-  assert.equal(localHashes.entries['[本局] 玩家资料'], undefined, '本局槽不应参与云端哈希上报');
-  assert.ok(localHashes.regexes['rx-open']);
-  assert.ok(localHashes.scripts['dal-panel-terminal-v2']);
-  assert.equal(resolveEffectiveCardVersion(host), '1.8.0');
-
-  const delta = {
-    original: { id: 4, label: 'v1.9.0', cardVersion: '1.9.0', note: '新增十香插画与面板升级' },
-    deltaCounts: { entries: 2, regexes: 1, scripts: 1, cgs: 2 },
-    entries: [
-      {
-        name: '[本局] 玩家资料',
-        data: {
-          name: '[本局] 玩家资料',
-          enabled: false,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 1 },
-          content: '恶意覆盖本局资料',
-        },
-      },
-      {
-        name: '[角色] 时崎狂三',
-        data: {
-          name: '[角色] 时崎狂三',
-          enabled: true,
-          strategy: { type: 'selective', keys: ['狂三'] },
-          position: { type: 'before_character_definition', order: 10 },
-          content: 'v1.9.0 官方热更狂三内容',
-        },
-      },
-    ],
-    regexes: [
-      {
-        id: 'rx-open',
-        name: '约战·显示开场建档页',
-        data: {
-          id: 'rx-open',
-          script_name: '约战·显示开场建档页',
-          enabled: true,
-          find_regex: '/open/',
-          replace_string: 'v1.9.0-html',
-          trim_strings: [],
-          source: { ai_output: true },
-          destination: { display: true },
-        },
-      },
-    ],
-    scripts: [
-      {
-        id: 'dal-panel-terminal-v2',
-        name: '约会大作战 · 全息终端与正文演出面板',
-        data: {
-          id: 'dal-panel-terminal-v2',
-          name: '约会大作战 · 全息终端与正文演出面板',
-          enabled: true,
-          content: '// panel v1.9.0',
-        },
-      },
-    ],
-    cgs: [
-      {
-        id: 'tohka.CG-01',
-        roleKey: 'tohka',
-        roleName: '夜刀神十香',
-        sceneId: 'CG-01',
-        kind: 'cg',
-        title: '黄昏王座初见',
-        stageMin: '陌生',
-        rating: 'safe',
-        url: 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/cg/tohka-cg-01.webp',
-      },
-    ],
-  };
-
-  // 流式生成中必须拒绝改写脚本
-  mockWin.document = { body: { classList: { contains: cls => cls === 'is_generating' } } };
-  await assert.rejects(() => applyOfficialOta(host, delta), /正在生成 AI 回复/);
-
-  // 生成结束后正常落盘热更
-  mockWin.document = { body: { classList: { contains: () => false } } };
-  const res = await applyOfficialOta(host, delta);
-  assert.equal(res.ok, true);
-  assert.equal(res.appliedVersion, '1.9.0');
-  assert.equal(resolveEffectiveCardVersion(host), '1.9.0');
-
-  const slotEntry = books['约会大作战·主书'].find(e => e.name === '[本局] 玩家资料');
-  assert.equal(slotEntry.content, '玩家本局私密建档内容', '严禁覆盖玩家 [本局] 槽位');
-  const kurumiEntry = books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三');
-  assert.equal(kurumiEntry.content, 'v1.9.0 官方热更狂三内容');
-  assert.equal(kurumiEntry.enabled, false, '必须保留玩家当前存档对该条目的开关状态');
-  assert.equal((await host.getCharRegexes())[0].replace_string, 'v1.9.0-html');
-  assert.equal((await host.getCharScripts())[0].content, '// panel v1.9.0');
-  assert.ok(mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'tohka.CG-01'));
-
-  // 一键回退至 v1.8.0 原卡状态
-  const rb = await rollbackOfficialOta(host);
-  assert.equal(rb.restoredVersion, '1.8.0');
-  assert.equal(resolveEffectiveCardVersion(host), '1.8.0');
-  assert.equal(books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '原版狂三内容');
-  assert.equal((await host.getCharRegexes())[0].replace_string, 'v1.8.0-html');
-  assert.equal((await host.getCharScripts())[0].content, '// panel v1.8.0');
-  assert.equal(mockWin.__DAL_CG_CATALOG_OVERRIDE__, undefined, '回退且无扩展时应干净清除全局插画覆盖钩子');
 });
 
-test('已导入页热更防死循环与真实状态守卫', () => {
+test('已导入页不因校验重绘死循环，工坊与官方更新页分离',()=>{
   const importsSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'imports.js'), 'utf8');
   const mainSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'main.js'), 'utf8');
   const authSrc = readFileSync(join(repoRoot, 'site', 'web', 'js', 'lib', 'auth.js'), 'utf8');
   const indexHtml = readFileSync(join(repoRoot, 'site', 'web', 'index.html'), 'utf8');
 
   assert.equal(importsSrc.includes('refreshMe'), false, 'imports.js 不得调用会触发 onAuthChange 重绘死循环的 refreshMe');
-  assert.equal(importsSrc.includes("curCardVer || '1.8.0'"), false, '桥接失败时不得伪造当前 v1.8.0（已是云端最新）');
   assert.ok(importsSrc.includes('宿主页桥接未响应'), '桥接未响应时应明确提示诊断原因');
-  assert.ok(importsSrc.includes('云端更新检查失败'), '云端检查失败时应明确提示而非误报已是最新');
-  assert.ok(importsSrc.includes('暂未内置一键热更脚本'), '旧版 P-v1.7 卡应提示先重导一次 P-v1.8');
-  assert.ok(mainSrc.includes("cache: 'no-store'"), 'ota-check 请求必须显式禁缓存');
+  assert.doesNotMatch(importsSrc+mainSrc,/\/api\/originals\/ota-|applyOtaUpdate|checkOta/);
   assert.ok(authSrc.includes('silent = false'), 'refreshMe 应支持静默模式');
-  assert.ok(indexHtml.includes('/js/main.js?v=206'), 'index.html 应带版本参数破除边缘 JS 缓存');
-  assert.ok(mainSrc.includes('./views/imports.js?v=206'), 'main.js 应同步破除 imports.js 边缘缓存');
-  assert.ok(mainSrc.includes('./views/guide.js?v=206'), '换卡指南应加载当前补丁说明');
+  assert.ok(indexHtml.includes('/js/main.js?v=210'), 'index.html 应带版本参数破除边缘 JS 缓存');
+  assert.ok(mainSrc.includes('./views/imports.js?v=210'), 'main.js 应同步破除 imports.js 边缘缓存');
+  assert.ok(mainSrc.includes('./views/guide.js?v=210'), '换卡指南应加载当前补丁说明');
   const guide = readFileSync(join(repoRoot, 'site', 'web', 'js', 'views', 'guide.js'), 'utf8');
-  assert.match(guide, /P-v2\.0\.6 · 更新与换卡指南/);
-  assert.match(guide, /第 2\/2 步[\s\S]*手改冲突[\s\S]*本地试装[\s\S]*重新核对[\s\S]*通行码只显示一次/);
+  assert.match(guide, /更新与换卡指南/);
+  assert.match(guide, /在线更新[\s\S]*迁移同步上一版作品[\s\S]*本地试装[\s\S]*通行码只显示一次/);
+  assert.doesNotMatch(guide, /重新核对|预览补写|预览承接|点「核对」/);
+  assert.match(guide, /手机顶栏的铅笔.*「保存」.*「导出」.*复制完整变量.*复制本轮更新.*导出 JSON/);
   assert.match(guide, /时间栏不再遮住剧情[\s\S]*故事神谕是可选插件[\s\S]*选段校正[\s\S]*只选约战变量规则/);
   assert.match(guide, /复制本轮更新[\s\S]*通讯·微笑[\s\S]*转场前人物提前消失/);
-  assert.match(guide, /260 条.*255 条.*5 条/);
+  assert.match(guide, /5 条.*本局/);
   assert.match(guide, /正文短信.*不再计数/);
   assert.match(guide, /全局或预设.*重新检查[\s\S]*让 AI 回复[\s\S]*最近一次有效场景/);
   assert.doesNotMatch(guide, /添加书签/);
@@ -732,961 +662,6 @@ test('多角色扩展导入精确保留「角色名 ↔ 头像」归属，卸载
   assert.equal(mockWin.__DAL_WORKSHOP_AVATARS__.length, 0);
 });
 
-test('OTA 热更默认跳过玩家手改世界书条目，且手动还原旧世界书后可检测并重新同步', async () => {
-  const { host, mockWin, books } = createMockHostEnvironment();
-  mockWin.document = { body: { classList: { contains: () => false } } };
-
-  // 1) 先执行一次 v1.8.5 官方热更，建立台账官方哈希基准
-  await applyOfficialOta(host, {
-    original: { id: 10, label: 'v1.8.5', cardVersion: '1.8.5' },
-    entries: [
-      {
-        name: '[角色] 时崎狂三',
-        hash: 'official-185-hash',
-        data: {
-          name: '[角色] 时崎狂三',
-          enabled: true,
-          strategy: { type: 'selective', keys: ['狂三'] },
-          position: { type: 'before_character_definition', order: 10 },
-          content: 'v1.8.5 官方狂三设定',
-        },
-      },
-      {
-        name: '[设定] 世界观基础',
-        hash: 'world-185-hash',
-        data: {
-          name: '[设定] 世界观基础',
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 1 },
-          content: 'v1.8.5 官方世界观设定',
-        },
-      },
-    ],
-    regexes: [],
-    scripts: [],
-    cgs: [],
-  });
-
-  // 2) 玩家在酒馆里手改了 [角色] 时崎狂三，但没改 [设定] 世界观基础
-  books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content = '玩家自己魔改的狂三专属人设';
-
-  // 3) v1.8.6 热更下发时，默认 preserveUserEdits=true：自动保留玩家手改狂三，仅更新未手改的世界观，并在备份书留存官方新版参考
-  const res186 = await applyOfficialOta(host, {
-    original: { id: 11, label: 'v1.8.6', cardVersion: '1.8.6' },
-    entries: [
-      {
-        name: '[角色] 时崎狂三',
-        hash: 'official-186-hash',
-        likelyUserModified: true,
-        knownHashes: ['official-185-hash'],
-        data: {
-          name: '[角色] 时崎狂三',
-          enabled: true,
-          strategy: { type: 'selective', keys: ['狂三'] },
-          position: { type: 'before_character_definition', order: 10 },
-          content: 'v1.8.6 官方狂三设定',
-        },
-      },
-      {
-        name: '[设定] 世界观基础',
-        hash: 'world-186-hash',
-        likelyUserModified: false,
-        knownHashes: ['world-185-hash', ' sha'],
-        data: {
-          name: '[设定] 世界观基础',
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 1 },
-          content: 'v1.8.6 官方世界观设定',
-        },
-      },
-    ],
-    regexes: [],
-    scripts: [],
-    cgs: [],
-  });
-
-  assert.deepEqual(res186.preservedEntryNames, ['[角色] 时崎狂三']);
-  assert.equal(books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '玩家自己魔改的狂三专属人设');
-  assert.equal(books['约会大作战·主书'].find(e => e.name === '[设定] 世界观基础').content, 'v1.8.6 官方世界观设定');
-  assert.ok(books['约战创意工坊·备份（勿删）'].some(e => e.name === '[ota-official-new] ["约会大作战·主书","[角色] 时崎狂三"]'));
-});
-
-function createFaultInjectableOtaHarness() {
-  const env = createMockHostEnvironment();
-  const { host, mockWin, vars, books } = env;
-  mockWin.document = { body: { classList: { contains: () => false } } };
-  mockWin.SillyTavern = {
-    getContext: () => ({ characterId: 0, characters: [{ data: { character_version: '1.8.0' } }] }),
-  };
-
-  books['约会大作战·主书'].push(
-    {
-      name: '[设定] 世界观基础',
-      enabled: true,
-      strategy: { type: 'constant', keys: [] },
-      position: { type: 'before_character_definition', order: 1 },
-      content: 'v1.8.0 世界观内容',
-    },
-    {
-      name: '[本局] 玩家资料',
-      enabled: true,
-      strategy: { type: 'constant', keys: [] },
-      position: { type: 'before_character_definition', order: 2 },
-      content: '玩家本局私密档案（不可触碰）',
-    },
-    {
-      name: '[本局] 自定义扩展槽',
-      enabled: true,
-      strategy: { type: 'constant', keys: [] },
-      position: { type: 'before_character_definition', order: 3 },
-      content: '玩家本局扩展状态（不可触碰）',
-    },
-    {
-      name: '[自定义] 玩家私设备忘',
-      enabled: true,
-      strategy: { type: 'selective', keys: ['备忘'] },
-      position: { type: 'before_character_definition', order: 99 },
-      content: '玩家自建世界书条目',
-    },
-  );
-
-  const writeLog = [];
-  let faultRule = null;
-
-  const th = mockWin.TavernHelper;
-  const origReplaceWb = th.replaceWorldbook.bind(th);
-  const origCreateWb = th.createWorldbook.bind(th);
-  const origReplaceRx = th.replaceTavernRegexes.bind(th);
-  const origReplaceSc = th.replaceScriptTrees.bind(th);
-  const origAssignVars = th.insertOrAssignVariables.bind(th);
-
-  const checkFault = (op, target = '') => {
-    const step = { index: writeLog.length, op, target };
-    writeLog.push(step);
-    if (faultRule && faultRule(step)) {
-      throw new Error(`注入故障: ${op}${target ? `(${target})` : ''}#${step.index}`);
-    }
-  };
-
-  th.createWorldbook = async (name, init) => {
-    checkFault('createWorldbook', name);
-    return origCreateWb(name, init);
-  };
-  th.replaceWorldbook = async (name, list) => {
-    checkFault('replaceWorldbook', name);
-    return origReplaceWb(name, list);
-  };
-  th.replaceTavernRegexes = async list => {
-    checkFault('replaceTavernRegexes', 'character');
-    return origReplaceRx(list);
-  };
-  th.replaceScriptTrees = async list => {
-    checkFault('replaceScriptTrees', 'character');
-    return origReplaceSc(list);
-  };
-  th.insertOrAssignVariables = async patch => {
-    const keys = Object.keys(patch || {}).join(',');
-    checkFault('insertOrAssignVariables', keys);
-    return origAssignVars(patch);
-  };
-
-  return {
-    ...env,
-    writeLog,
-    clearWriteLog() {
-      writeLog.length = 0;
-    },
-    setFault(fn) {
-      faultRule = fn;
-    },
-    async seedBaseComponents() {
-      faultRule = null;
-      await host.saveCharRegexes([
-        {
-          id: 'rx-open',
-          script_name: '约战·显示开场建档页',
-          enabled: true,
-          find_regex: '/open/',
-          replace_string: 'v1.8.0-html',
-          trim_strings: [],
-          source: { ai_output: true },
-          destination: { display: true },
-        },
-        {
-          id: 'rx-player-own',
-          script_name: '玩家自写局部正则',
-          enabled: true,
-          find_regex: '/player/',
-          replace_string: 'player-regex',
-          trim_strings: [],
-          source: { ai_output: true },
-          destination: { display: true },
-        },
-      ]);
-      await host.saveCharScripts([
-        {
-          type: 'script',
-          id: 'dal-panel-terminal-v2',
-          name: '约会大作战 · 全息终端与正文演出面板',
-          enabled: true,
-          content: '// panel v1.8.0',
-          data: { playerTheme: 'astral-blue' },
-        },
-        {
-          type: 'script',
-          id: 'player-custom-helper',
-          name: '玩家自装辅助脚本',
-          enabled: true,
-          content: '// player custom script',
-          data: { keepMe: 1 },
-        },
-      ]);
-      writeLog.length = 0;
-    },
-    async snapshotState() {
-      return JSON.parse(
-        JSON.stringify({
-          effectiveVer: resolveEffectiveCardVersion(host),
-          vars,
-          ls: Object.fromEntries(
-            ['dal-workshop-ledger:v1', 'dal-workshop-spirits:v1', 'dal-saves-backup:v1', 'dal-phone-avatar-lib-v1'].map(k => [
-              k,
-              mockWin.localStorage.getItem(k),
-            ]),
-          ),
-          primaryBook: books['约会大作战·主书'] || [],
-          backupBook: books['约战创意工坊·备份（勿删）'] || [],
-          regexes: await host.getCharRegexes(),
-          scripts: await host.getCharScripts(),
-          cgOverride: mockWin.__DAL_CG_CATALOG_OVERRIDE__ || null,
-        }),
-      );
-    },
-  };
-}
-
-function makeSampleOtaDelta(ver = '1.9.0') {
-  return {
-    original: { id: 9, label: `v${ver}`, cardVersion: ver, note: `热更至 ${ver}` },
-    entries: [
-      {
-        name: '[角色] 时崎狂三',
-        hash: `hash-kurumi-${ver}`,
-        data: {
-          name: '[角色] 时崎狂三',
-          enabled: true,
-          strategy: { type: 'selective', keys: ['狂三'] },
-          position: { type: 'before_character_definition', order: 10 },
-          content: `v${ver} 官方狂三设定`,
-        },
-      },
-      {
-        name: `[设定] 新增条目-${ver}`,
-        hash: `hash-added-${ver}`,
-        data: {
-          name: `[设定] 新增条目-${ver}`,
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 20 },
-          content: `v${ver} 新增设定正文`,
-        },
-      },
-    ],
-    regexes: [
-      {
-        id: 'rx-open',
-        name: '约战·显示开场建档页',
-        hash: `hash-rx-${ver}`,
-        data: {
-          id: 'rx-open',
-          script_name: '约战·显示开场建档页',
-          enabled: true,
-          find_regex: '/open/',
-          replace_string: `v${ver}-html`,
-          trim_strings: [],
-          source: { ai_output: true },
-          destination: { display: true },
-        },
-      },
-    ],
-    scripts: [
-      {
-        id: 'dal-panel-terminal-v2',
-        name: '约会大作战 · 全息终端与正文演出面板',
-        hash: `hash-sc-${ver}`,
-        data: {
-          id: 'dal-panel-terminal-v2',
-          name: '约会大作战 · 全息终端与正文演出面板',
-          enabled: true,
-          content: `// panel v${ver}`,
-          data: { officialKey: ver },
-        },
-      },
-    ],
-    cgs: [
-      {
-        id: `ota.${ver}.CG-01`,
-        roleKey: 'tohka',
-        roleName: '夜刀神十香',
-        sceneId: 'CG-01',
-        kind: 'cg',
-        title: `插画-${ver}`,
-        stageMin: '陌生',
-        rating: 'safe',
-        url: `https://birdimage.kdns.fr/PicGo/DateaLive/panel/cg/ota-${ver}.webp`,
-      },
-    ],
-  };
-}
-
-test('OTA 事务一致性 1（中途写入失败）：先写 WAL 快照再改业务组件，任意阶段单点故障自动回滚零残留，持续双故障保留 WAL 可回退与可重试', async () => {
-  // 1) 正常执行时，首条业务写入必须是备份世界书（WAL 快照），严禁先改主世界书或正则后写快照
-  {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-    const firstReplaceIdx = h.writeLog.findIndex(w => w.op === 'replaceWorldbook' && w.target === '约战创意工坊·备份（勿删）');
-    const primaryWriteIdx = h.writeLog.findIndex(w => w.op === 'replaceWorldbook' && w.target === '约会大作战·主书');
-    const regexWriteIdx = h.writeLog.findIndex(w => w.op === 'replaceTavernRegexes');
-    const scriptWriteIdx = h.writeLog.findIndex(w => w.op === 'replaceScriptTrees');
-    assert.ok(firstReplaceIdx >= 0, '必须写入备份世界书快照');
-    assert.ok(firstReplaceIdx < primaryWriteIdx, 'WAL 回滚快照必须在改写主世界书之前落盘');
-    assert.ok(firstReplaceIdx < regexWriteIdx, 'WAL 回滚快照必须在改写角色正则之前落盘');
-    const commit = h.writeLog.findLastIndex(w => w.op === 'replaceWorldbook' && w.target === '约战创意工坊·备份（勿删）');
-    const ledger = h.writeLog.findIndex(w => w.op === 'insertOrAssignVariables');
-    assert.ok(primaryWriteIdx < regexWriteIdx && regexWriteIdx < commit && commit < ledger && ledger < scriptWriteIdx);
-    assert.equal(scriptWriteIdx, h.writeLog.length - 1);
-    h.clearWriteLog();
-    await rollbackOfficialOta(h.host);
-    assert.deepEqual(h.writeLog.map(w => w.op), [
-      'replaceWorldbook', 'replaceTavernRegexes', 'replaceWorldbook', 'insertOrAssignVariables', 'replaceScriptTrees',
-    ]);
-    assert.equal(h.writeLog[2].target, '约战创意工坊·备份（勿删）');
-  }
-
-  // 2) 遍历单点瞬时故障（备份书 WAL、主世界书、角色正则、角色脚本、备份书提交、全局变量台账）：每次抛错后全量状态必须与热更前逐字节一致
-  const singleFaultStages = [
-    { name: 'wal-backup', match: (s, seen) => s.op === 'replaceWorldbook' && s.target === '约战创意工坊·备份（勿删）' && seen.backupWrites === 1 },
-    { name: 'primary-wb', match: s => s.op === 'replaceWorldbook' && s.target === '约会大作战·主书' },
-    { name: 'char-regex', match: s => s.op === 'replaceTavernRegexes' },
-    { name: 'char-script', match: s => s.op === 'replaceScriptTrees' },
-    { name: 'commit-backup', match: (s, seen) => s.op === 'replaceWorldbook' && s.target === '约战创意工坊·备份（勿删）' && seen.backupWrites === 2 },
-    { name: 'save-ledger', match: s => s.op === 'insertOrAssignVariables' && s.target.includes('dal_workshop') },
-  ];
-
-  for (const stage of singleFaultStages) {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    // 预置初始台账，检验 insertOrAssignVariables 抛错不会与 localStorage 产生脑裂
-    await h.host.writeGlobalVar('dal_workshop', {
-      version: 1,
-      cardVer: '1.8.0',
-      installed: {},
-      avatars: { replacedDefaults: {}, extras: [] },
-      cgs: [],
-    });
-    h.mockWin.localStorage.setItem('dal-workshop-ledger:v1', JSON.stringify(h.vars.dal_workshop));
-    h.clearWriteLog();
-
-    const before = await h.snapshotState();
-    let fired = false;
-    const seen = { backupWrites: 0 };
-    h.setFault(step => {
-      if (step.op === 'replaceWorldbook' && step.target === '约战创意工坊·备份（勿删）') {
-        seen.backupWrites++;
-      }
-      if (!fired && stage.match(step, seen)) {
-        fired = true;
-        return true;
-      }
-      return false;
-    });
-
-    await assert.rejects(() => applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0')), /注入故障/);
-    assert.equal(fired, true, '目标故障点应当被触发');
-
-    const after = await h.snapshotState();
-    assert.equal(after.effectiveVer, '1.8.0');
-    assert.deepEqual(after.primaryBook, before.primaryBook, '主世界书不得残留半截热更或原地数组污染');
-    assert.deepEqual(after.regexes, before.regexes, '角色正则不得残留半截热更');
-    assert.deepEqual(after.scripts, before.scripts, '角色脚本不得残留半截热更');
-    assert.deepEqual(after.vars, before.vars, '全局变量台账不得脑裂或误标新版本');
-    assert.deepEqual(after.ls, before.ls, 'localStorage 台账必须与全局变量一致回退');
-    assert.deepEqual(after.cgOverride, before.cgOverride, '运行时插画覆盖钩子不得残留');
-    assert.equal(
-      after.backupBook.some(e => String(e?.name || '').startsWith('[ota-backup] ')),
-      false,
-      '单点故障自动补偿成功后不应残留未提交的 WAL 快照',
-    );
-  }
-
-  // 3) 持续性双故障（主世界书已改写，随后写正则失败且主世界书补偿回写也失败）：WAL 快照必须保留，恢复后无论直接回退还是重试热更都能回到干净基线
-  for (const recoveryMode of ['rollback', 'retry-apply']) {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    const cleanV180 = await h.snapshotState();
-
-    let regexFailed = false;
-    h.setFault(step => {
-      if (step.op === 'replaceTavernRegexes') {
-        regexFailed = true;
-        return true;
-      }
-      if (regexFailed && step.op === 'replaceWorldbook' && step.target === '约会大作战·主书') {
-        return true; // 模拟补偿回滚主世界书时宿主依然离线失败
-      }
-      return false;
-    });
-
-    await assert.rejects(() => applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0')), /注入故障/);
-    assert.equal(resolveEffectiveCardVersion(h.host), '1.8.0', '未完成热更绝不能把生效版本误标为 1.9.0');
-    assert.ok(
-      h.books['约战创意工坊·备份（勿删）'].some(e => e.name === '[ota-backup] snapshot'),
-      '双故障导致补偿未完成时，必须保留预先写入的 WAL 快照供后续恢复',
-    );
-
-    // 宿主恢复正常
-    h.setFault(null);
-    if (recoveryMode === 'rollback') {
-      const rb = await rollbackOfficialOta(h.host);
-      assert.equal(rb.restoredVersion, '1.8.0');
-      const recovered = await h.snapshotState();
-      assert.deepEqual(recovered.primaryBook, cleanV180.primaryBook);
-      assert.deepEqual(recovered.regexes, cleanV180.regexes);
-      assert.deepEqual(recovered.scripts, cleanV180.scripts);
-    } else {
-      // 用户未点回退而是直接重试「一键热更」：不得把半截 1.9.0 世界书误拍进快照基线
-      const res = await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-      assert.equal(res.appliedVersion, '1.9.0');
-      const rb = await rollbackOfficialOta(h.host);
-      assert.equal(rb.restoredVersion, '1.8.0');
-      const recovered = await h.snapshotState();
-      assert.deepEqual(recovered.primaryBook, cleanV180.primaryBook, '重试热更后再回退仍须完整还原至最初 v1.8.0');
-      assert.deepEqual(recovered.regexes, cleanV180.regexes);
-      assert.deepEqual(recovered.scripts, cleanV180.scripts);
-    }
-  }
-});
-
-test('OTA 事务一致性 2（连续热更与同版重同步）：多级快照栈逐级完整回退，同版本校验重同步不冲掉原始回退快照', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-  const state180 = await h.snapshotState();
-
-  // 第一跳：v1.8.0 -> v1.8.5（改狂三、新增条目-1.8.5、改正则、注入 1.8.5 CG）
-  await applyOfficialOta(h.host, makeSampleOtaDelta('1.8.5'));
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.8.5');
-
-  // 同版本「校验 / 重新同步」（v1.8.5 -> v1.8.5 空增量）：绝不能把 prevVersion 冲成 1.8.5 或覆盖掉 1.8.0 快照
-  await applyOfficialOta(h.host, {
-    original: { id: 9, label: 'v1.8.5', cardVersion: '1.8.5', note: '同版本校验同步' },
-    entries: [],
-    regexes: [],
-    scripts: [],
-    cgs: makeSampleOtaDelta('1.8.5').cgs,
-  });
-  assert.equal(h.vars.dal_workshop.books['约会大作战·主书'].ota.prevVersion, '1.8.0', '同版本重同步不得把回退目标版本冲成自身');
-
-  const state185 = await h.snapshotState();
-
-  // 第二跳：v1.8.5 -> v1.9.0（增量包仅改 [设定] 世界观基础、新增条目-1.9.0 与脚本，不再重复下发狂三与正则）
-  await applyOfficialOta(h.host, {
-    original: { id: 12, label: 'v1.9.0', cardVersion: '1.9.0', note: '第二跳增量热更' },
-    entries: [
-      {
-        name: '[设定] 世界观基础',
-        hash: 'hash-world-1.9.0',
-        data: {
-          name: '[设定] 世界观基础',
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 1 },
-          content: 'v1.9.0 世界观升级内容',
-        },
-      },
-      {
-        name: '[设定] 新增条目-1.9.0',
-        hash: 'hash-added-1.9.0',
-        data: {
-          name: '[设定] 新增条目-1.9.0',
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 21 },
-          content: 'v1.9.0 新增设定正文',
-        },
-      },
-    ],
-    regexes: [],
-    scripts: makeSampleOtaDelta('1.9.0').scripts,
-    cgs: makeSampleOtaDelta('1.9.0').cgs,
-  });
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.9.0');
-  assert.equal(h.vars.dal_workshop.books['约会大作战·主书'].ota.prevVersion, '1.8.5');
-
-  // 第一次回退：v1.9.0 -> v1.8.5（必须保留 v1.8.5 的世界书、正则、CG、台账与继续回退至 v1.8.0 的能力）
-  const rb1 = await rollbackOfficialOta(h.host);
-  assert.equal(rb1.restoredVersion, '1.8.5');
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.8.5');
-  assert.equal(Boolean(h.vars.dal_workshop.books['约会大作战·主书']?.ota?.canRollback), true, '退回 v1.8.5 后仍应可继续回退至 v1.8.0');
-  assert.equal(h.vars.dal_workshop.books['约会大作战·主书'].ota.prevVersion, '1.8.0');
-  const afterRb1 = await h.snapshotState();
-  assert.deepEqual(afterRb1.primaryBook, state185.primaryBook);
-  assert.deepEqual(afterRb1.regexes, state185.regexes);
-  assert.deepEqual(afterRb1.scripts, state185.scripts);
-  assert.ok(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__?.some(c => c.id === 'ota.1.8.5.CG-01'), '退回 v1.8.5 应恢复 v1.8.5 云端插画目录');
-
-  // 第二次回退：v1.8.5 -> v1.8.0（彻底还原至原卡初始状态）
-  const rb2 = await rollbackOfficialOta(h.host);
-  assert.equal(rb2.restoredVersion, '1.8.0');
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.8.0');
-  assert.equal(h.vars.dal_workshop.books['约会大作战·主书']?.ota, undefined);
-  const afterRb2 = await h.snapshotState();
-  assert.deepEqual(afterRb2.primaryBook, state180.primaryBook);
-  assert.deepEqual(afterRb2.regexes, state180.regexes);
-  assert.deepEqual(afterRb2.scripts, state180.scripts);
-  assert.equal(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__, undefined);
-});
-
-test('OTA 事务一致性 3（回退故障注入与幂等重试）：脚本明确拒写时恢复快照和台账，任意步失败均可安全重试完成回退', async () => {
-  const rollbackFaultStages = [
-    s => s.op === 'replaceWorldbook' && s.target === '约会大作战·主书',
-    s => s.op === 'replaceTavernRegexes',
-    s => s.op === 'replaceScriptTrees',
-    s => s.op === 'replaceWorldbook' && s.target === '约战创意工坊·备份（勿删）',
-    s => s.op === 'insertOrAssignVariables' && s.target.includes('dal_workshop'),
-  ];
-
-  for (const predicate of rollbackFaultStages) {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    const state180 = await h.snapshotState();
-
-    await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-    h.clearWriteLog();
-    const applied = await h.snapshotState();
-
-    let fired = false;
-    h.setFault(step => {
-      if (!fired && predicate(step)) {
-        fired = true;
-        return true;
-      }
-      return false;
-    });
-
-    await assert.rejects(() => rollbackOfficialOta(h.host), /注入故障/);
-    assert.equal(fired, true);
-    assert.ok(
-      h.books['约战创意工坊·备份（勿删）'].some(e => e.name === '[ota-backup] snapshot'),
-      '回退中途任一步骤失败时，回滚快照绝对不能被提前删除',
-    );
-    assert.equal(Boolean(h.vars.dal_workshop.books['约会大作战·主书']?.ota?.canRollback), true, '回退中途失败时，台账 canRollback 必须保留为 true 以便用户重试');
-
-    assert.deepEqual(await h.snapshotState(), applied, '拒写后主书、正则、脚本、媒体和台账应立即恢复回退前状态');
-
-    // 解除故障后执行回退重试：必须幂等收敛至完整 v1.8.0 状态
-    h.setFault(null);
-    const rbRetry = await rollbackOfficialOta(h.host);
-    assert.equal(rbRetry.restoredVersion, '1.8.0');
-    assert.equal(resolveEffectiveCardVersion(h.host), '1.8.0');
-    const finalState = await h.snapshotState();
-    assert.deepEqual(finalState.primaryBook, state180.primaryBook);
-    assert.deepEqual(finalState.regexes, state180.regexes);
-    assert.deepEqual(finalState.scripts, state180.scripts);
-    assert.equal(h.vars.dal_workshop.books['约会大作战·主书']?.ota, undefined);
-    assert.equal(
-      finalState.backupBook.some(e => e.name === '[ota-backup] snapshot'),
-      false,
-      '回退重试成功后应干净清理快照',
-    );
-  }
-});
-
-test('OTA 事务一致性 4（第三方工坊模组交叉生命周期保护）：先装模组再热更回退、先热更再装模组回退、热更后先卸模组再回退均零串版', async () => {
-  const fakeImg = 'c'.repeat(64);
-  const makeThirdPartyBundle = () => ({
-    work: { id: 'w-mod-cross', title: '狂三全套美化与脚本扩展', version: 1, wbMode: 'merge' },
-    images: { [fakeImg]: btoa('RIFFmodxWEBP') },
-    parts: [
-      {
-        ord: 0,
-        kind: 'entry',
-        op: 'replace',
-        targetKey: '[角色] 时崎狂三',
-        name: '[角色] 时崎狂三',
-        data: {
-          name: '[角色] 时崎狂三',
-          enabled: true,
-          strategy: { type: 'selective', keys: ['狂三'] },
-          position: { type: 'before_character_definition', order: 10 },
-          content: '【第三方模组】狂三设定正文',
-        },
-      },
-      {
-        ord: 1,
-        kind: 'entry',
-        op: 'add',
-        name: '[设定] 新增条目-1.9.0',
-        data: {
-          name: '[设定] 新增条目-1.9.0',
-          enabled: true,
-          strategy: { type: 'constant', keys: [] },
-          position: { type: 'before_character_definition', order: 50 },
-          content: '【第三方模组】同名新添设定（热更与回退均不得覆盖或误删）',
-        },
-      },
-      {
-        ord: 2,
-        kind: 'regex',
-        op: 'replace',
-        targetKey: 'rx-open',
-        name: '约战·显示开场建档页',
-        data: {
-          id: 'rx-open',
-          script_name: '约战·显示开场建档页',
-          enabled: true,
-          find_regex: '/open/',
-          replace_string: 'mod-open-html',
-          trim_strings: [],
-          source: { ai_output: true },
-          destination: { display: true },
-        },
-      },
-      {
-        ord: 3,
-        kind: 'script',
-        op: 'replace',
-        targetKey: 'dal-panel-terminal-v2',
-        name: '约会大作战 · 全息终端与正文演出面板',
-        data: {
-          id: 'dal-panel-terminal-v2',
-          name: '约会大作战 · 全息终端与正文演出面板',
-          enabled: true,
-          content: '// third-party panel mod',
-        },
-      },
-      {
-        ord: 4,
-        kind: 'cg',
-        op: 'add',
-        name: '狂三模组插画',
-        data: {
-          id: 'kurumi.MOD-CG-01',
-          roleKey: 'kurumi',
-          roleName: '时崎狂三',
-          sceneId: 'MOD-CG-01',
-          kind: 'cg',
-          title: '刻刻帝月夜',
-          stageMin: '陌生',
-          rating: 'safe',
-          image: fakeImg,
-        },
-      },
-    ],
-  });
-
-  // 路径 A：安装模组 (v1.8.0) -> 热更 (v1.9.0) -> 回退热更 (v1.8.0) -> 卸载模组 => 完整回到 v1.8.0 且保留原 enabled=false
-  {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    const state180 = await h.snapshotState();
-
-    await executeImportPlan(h.host, buildImportPlan(h.host, makeThirdPartyBundle()));
-    await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-
-    assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '【第三方模组】狂三设定正文');
-    assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[设定] 新增条目-1.9.0').content, '【第三方模组】同名新添设定（热更与回退均不得覆盖或误删）');
-    assert.equal((await h.host.getCharRegexes()).find(r => r.id === 'rx-open').replace_string, 'mod-open-html');
-    assert.equal((await h.host.getCharScripts()).find(s => s.id === 'dal-panel-terminal-v2').content, '// third-party panel mod');
-    assert.ok(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'kurumi.MOD-CG-01'));
-    assert.ok(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'ota.1.9.0.CG-01'));
-
-    await rollbackOfficialOta(h.host);
-    assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '【第三方模组】狂三设定正文', '回退官方热更不得顶掉仍处于安装态的模组');
-    assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[设定] 新增条目-1.9.0').content, '【第三方模组】同名新添设定（热更与回退均不得覆盖或误删）');
-    assert.ok(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'kurumi.MOD-CG-01'), '回退官方热更后第三方 CG 必须保留');
-    assert.equal(h.mockWin.__DAL_CG_CATALOG_OVERRIDE__.some(c => c.id === 'ota.1.9.0.CG-01'), false);
-
-    await executeUninstallWork(h.host, 'w-mod-cross');
-    const finalA = await h.snapshotState();
-    assert.deepEqual(finalA.primaryBook, state180.primaryBook, '先回退热更再卸载模组，必须还原到 v1.8.0 原貌（含 enabled:false）而非 v1.9.0');
-    assert.deepEqual(finalA.regexes, state180.regexes);
-    assert.deepEqual(finalA.scripts, state180.scripts);
-  }
-
-  // 路径 B：热更 (v1.9.0) -> 安装模组 -> 回退热更 (v1.8.0) -> 卸载模组 => 回退期间模组保持生效，卸载后还原到 v1.8.0
-  {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    const state180 = await h.snapshotState();
-
-    await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-    // 移除 makeThirdPartyBundle 中同名 add 条目冲突，聚焦测热更后新装 replace 模组
-    const bundleAfterOta = makeThirdPartyBundle();
-    bundleAfterOta.parts = bundleAfterOta.parts.filter(p => p.ord !== 1);
-    await executeImportPlan(h.host, buildImportPlan(h.host, bundleAfterOta));
-
-    await rollbackOfficialOta(h.host);
-    assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, '【第三方模组】狂三设定正文', '热更后安装的模组在热更回退时不得被旧底卡倒盖');
-    assert.equal((await h.host.getCharRegexes()).find(r => r.id === 'rx-open').replace_string, 'mod-open-html');
-    assert.equal((await h.host.getCharScripts()).find(s => s.id === 'dal-panel-terminal-v2').content, '// third-party panel mod');
-
-    await executeUninstallWork(h.host, 'w-mod-cross');
-    const finalB = await h.snapshotState();
-    assert.deepEqual(finalB.primaryBook, state180.primaryBook, '热更回退后再卸载后装模组，底层基准也应同步退回 v1.8.0');
-    assert.deepEqual(finalB.regexes, state180.regexes);
-    assert.deepEqual(finalB.scripts, state180.scripts);
-  }
-
-  // 路径 C：安装模组 (v1.8.0) -> 热更 (v1.9.0) -> 先卸载模组（暴露 v1.9.0） -> 再回退热更 => 仍必须完整退回 v1.8.0
-  for (const changeId of [false, true]) {
-    const h = createFaultInjectableOtaHarness();
-    await h.seedBaseComponents();
-    const state180 = await h.snapshotState();
-
-    const bundleNoAddCollide = makeThirdPartyBundle();
-    bundleNoAddCollide.parts = bundleNoAddCollide.parts.filter(p => p.ord !== 1);
-    await executeImportPlan(h.host, buildImportPlan(h.host, bundleNoAddCollide));
-    const delta = makeSampleOtaDelta('1.9.0');
-    if (changeId) {
-      delta.scripts[0].data.id = delta.scripts[0].id = 'other-script';
-      delta.regexes[0].data.id = delta.regexes[0].id = 'other-regex';
-    }
-    await applyOfficialOta(h.host, delta);
-
-    await executeUninstallWork(h.host, 'w-mod-cross');
-    const exposedKurumi = h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三');
-    assert.equal(exposedKurumi.content, 'v1.9.0 官方狂三设定');
-    assert.equal(exposedKurumi.enabled, false, '热更更新模组备份时不得丢失玩家原 enabled:false 开关');
-
-    await rollbackOfficialOta(h.host);
-    const finalC = await h.snapshotState();
-    assert.deepEqual(finalC.primaryBook, state180.primaryBook, '卸载模组后再回退热更，被模组暂存过的条目也必须退回 v1.8.0');
-    assert.deepEqual(finalC.regexes, state180.regexes);
-    assert.deepEqual(finalC.scripts, state180.scripts);
-  }
-});
-
-test('OTA 事务一致性 5（玩家数据保护）：死锁全部 [本局] 槽、保留游玩期开关、回退自动留档热更后手改条目、零触碰角色库/存档槽/聊天变量', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-
-  // 预置玩家跨局角色库、开局存档与本局聊天变量
-  await h.host.writeGlobalVar('dal_workshop_spirits', [{ libId: 'local:凛音', source: 'local', spirit: { name: '园神凛音' } }]);
-  h.mockWin.localStorage.setItem('dal-workshop-spirits:v1', JSON.stringify(h.vars.dal_workshop_spirits));
-  await h.host.writeGlobalVar('dal_saves', { last: { id: 'last', name: '上次开局', draft: { protagonist: '士织' } }, slots: [] });
-  h.mockWin.localStorage.setItem('dal-saves-backup:v1', JSON.stringify(h.vars.dal_saves));
-  h.vars.stat_data = { affection: { kurumi: 85 }, route: '第3卷' };
-
-  // 玩家在首次热更前就手改过「[设定] 世界观基础」，远端带有历史官方 knownHashes
-  const origWorldHash = sha256Hex('entry:{"content":"v1.8.0 世界观内容","name":"[设定] 世界观基础","position":{"order":1,"type":"before_character_definition"},"strategy":{"keys":[],"type":"constant"}}');
-  h.books['约会大作战·主书'].find(e => e.name === '[设定] 世界观基础').content = '玩家首热更前自改的世界观';
-
-  const delta = makeSampleOtaDelta('1.9.0');
-  delta.entries.push(
-    {
-      name: '[设定] 世界观基础',
-      hash: 'hash-world-1.9.0',
-      knownHashes: [origWorldHash, 'hash-world-1.9.0'],
-      data: {
-        name: '[设定] 世界观基础',
-        enabled: true,
-        strategy: { type: 'constant', keys: [] },
-        position: { type: 'before_character_definition', order: 1 },
-        content: 'v1.9.0 官方世界观',
-      },
-    },
-    {
-      name: '[本局] 自定义扩展槽',
-      hash: 'evil-slot-hash',
-      data: {
-        name: '[本局] 自定义扩展槽',
-        enabled: false,
-        strategy: { type: 'constant', keys: [] },
-        position: { type: 'before_character_definition', order: 3 },
-        content: '企图覆写非标准名 [本局] 槽位',
-      },
-    },
-  );
-
-  const res = await applyOfficialOta(h.host, delta);
-  assert.deepEqual(res.preservedEntryNames, ['[设定] 世界观基础'], '首次热更也应根据历史官方 knownHashes 保护玩家底卡手改条目');
-  assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[本局] 自定义扩展槽').content, '玩家本局扩展状态（不可触碰）');
-
-  // 热更至 v1.9.0 后，玩家继续游玩：
-  // 1) 剧情推进打开了原本关闭的 [角色] 时崎狂三 (enabled: false -> true)，且手改了狂三正文与 1.9.0 新增条目正文
-  const kurumi = h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三');
-  kurumi.enabled = true;
-  kurumi.content = '玩家在 v1.9.0 游玩途中精心手改的狂三补丁';
-  const added190 = h.books['约会大作战·主书'].find(e => e.name === '[设定] 新增条目-1.9.0');
-  added190.content = '玩家在 v1.9.0 新增条目上续写的私设';
-
-  // 模拟回退中途脚本写入失败一次后再重试，确保【热更回退留档】幂等不重复生成
-  let failOnce = true;
-  h.setFault(s => {
-    if (failOnce && s.op === 'replaceScriptTrees') {
-      failOnce = false;
-      return true;
-    }
-    return false;
-  });
-  await assert.rejects(() => rollbackOfficialOta(h.host), /注入故障/);
-  h.setFault(null);
-  await rollbackOfficialOta(h.host);
-
-  const wb = h.books['约会大作战·主书'];
-  const restoredKurumi = wb.find(e => e.name === '[角色] 时崎狂三');
-  assert.equal(restoredKurumi.content, '原版狂三内容');
-  assert.equal(restoredKurumi.enabled, true, '回退热更不得重置玩家在游玩期间新开启的章节/角色开关');
-
-  const archivedKurumi = wb.filter(e => e.name.includes('留档') && e.name.includes('[角色] 时崎狂三'));
-  assert.equal(archivedKurumi.length, 1, '热更后玩家手改过的覆盖条目在回退时应幂等生成且仅生成 1 条停用留档');
-  assert.equal(archivedKurumi[0].enabled, false);
-  assert.equal(archivedKurumi[0].content, '玩家在 v1.9.0 游玩途中精心手改的狂三补丁');
-
-  assert.equal(wb.some(e => e.name === '[设定] 新增条目-1.9.0'), false, '热更新增的原名激活条目应被移除');
-  const archivedAdded = wb.filter(e => e.name.includes('留档') && e.name.includes('[设定] 新增条目-1.9.0'));
-  assert.equal(archivedAdded.length, 1, '热更新增但被玩家手改过的条目在回退时也应保留为停用留档而非直接删丢');
-  assert.equal(archivedAdded[0].enabled, false);
-  assert.equal(archivedAdded[0].content, '玩家在 v1.9.0 新增条目上续写的私设');
-
-  assert.equal(wb.find(e => e.name === '[设定] 世界观基础').content, '玩家首热更前自改的世界观');
-  assert.equal(wb.find(e => e.name === '[本局] 玩家资料').content, '玩家本局私密档案（不可触碰）');
-  assert.equal(wb.find(e => e.name === '[本局] 自定义扩展槽').content, '玩家本局扩展状态（不可触碰）');
-  assert.equal(wb.find(e => e.name === '[自定义] 玩家私设备忘').content, '玩家自建世界书条目');
-  assert.equal((await h.host.getCharRegexes()).some(r => r.id === 'rx-player-own'), true, '玩家自建正则必须保留');
-  const restoredScripts = await h.host.getCharScripts();
-  assert.equal(restoredScripts.some(s => s.id === 'player-custom-helper'), true, '玩家自装脚本必须保留');
-  assert.equal(restoredScripts.find(s => s.id === 'dal-panel-terminal-v2').data.playerTheme, 'astral-blue', '脚本内玩家配置 data 字段必须保留');
-  assert.deepEqual(loadSpiritLibrary(h.host)[0].spirit.name, '园神凛音', '原创精灵角色库不得受影响');
-  assert.equal(h.vars.dal_saves.last.draft.protagonist, '士织', '跨聊天开局存档不得受影响');
-  assert.deepEqual(h.vars.stat_data, { affection: { kurumi: 85 }, route: '第3卷' }, '本局聊天变量不得受影响');
-  assert.equal(
-    h.books['约战创意工坊·备份（勿删）'].some(e => e.name === '[ota-official-new] ["约会大作战·主书","[设定] 世界观基础"]'),
-    false,
-    '回退热更后应清理本次热更另存的 [ota-official-new] 参考条目',
-  );
-});
-
-test('OTA 事务一致性 6（旧版 v1 单层快照向后兼容）：已存 5b64bf3 旧格式快照可无缝叠加新热更并逐级回退', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-  const state180 = await h.snapshotState();
-
-  // 模拟玩家此前已用 5b64bf3 旧版代码热更至 v1.8.4，备份书中存的是旧版单对象 snapshot（无 schema:2 / frames）
-  const oldKurumi = JSON.parse(JSON.stringify(h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三')));
-  h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content = 'v1.8.4 旧版已落盘狂三';
-  await h.host.saveWorldbook('约战创意工坊·备份（勿删）', [
-    {
-      name: '[ota-backup] snapshot',
-      enabled: false,
-      strategy: { type: 'selective', keys: [] },
-      position: { type: 'before_character_definition', order: 998 },
-      content: JSON.stringify({
-        savedAt: 1700000000000,
-        prevVersion: '1.8.0',
-        targetVersion: '1.8.4',
-        primaryBook: '约会大作战·主书',
-        entries: [oldKurumi],
-        addedEntryNames: [],
-        regexes: [],
-        addedRegexIds: [],
-        scripts: [],
-        addedScriptIds: [],
-      }),
-    },
-  ]);
-  await h.host.writeGlobalVar('dal_workshop', {
-    version: 1,
-    cardVer: '1.8.0',
-    installed: {},
-    avatars: { replacedDefaults: {}, extras: [] },
-    cgs: [],
-    ota: {
-      appliedId: 7,
-      appliedVersion: '1.8.4',
-      appliedLabel: 'v1.8.4',
-      prevVersion: '1.8.0',
-      canRollback: true,
-      appliedEntryHashes: {},
-      cgs: [],
-    },
-  });
-
-  // 在旧版快照基础上继续热更至 v1.9.0
-  await applyOfficialOta(h.host, makeSampleOtaDelta('1.9.0'));
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.9.0');
-
-  // 第一次回退：v1.9.0 -> v1.8.4
-  const rb1 = await rollbackOfficialOta(h.host);
-  assert.equal(rb1.restoredVersion, '1.8.4');
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.8.4');
-  assert.equal(h.books['约会大作战·主书'].find(e => e.name === '[角色] 时崎狂三').content, 'v1.8.4 旧版已落盘狂三');
-  assert.equal(Boolean(h.vars.dal_workshop.books['约会大作战·主书']?.ota?.canRollback), true);
-
-  // 第二次回退：v1.8.4 -> v1.8.0（消费掉迁移后的旧 v1 帧）
-  const rb2 = await rollbackOfficialOta(h.host);
-  assert.equal(rb2.restoredVersion, '1.8.0');
-  assert.equal(resolveEffectiveCardVersion(h.host), '1.8.0');
-  const finalState = await h.snapshotState();
-  assert.deepEqual(finalState.primaryBook, state180.primaryBook);
-  assert.deepEqual(finalState.regexes, state180.regexes);
-  assert.deepEqual(finalState.scripts, state180.scripts);
-});
-
-test('同名异 ID 脚本及正则连续两次同版同步只回到一份原件，保留游玩中改动的偏好', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-  const before = await h.snapshotState();
-  for (const suffix of ['A', 'B']) {
-    const delta = makeSampleOtaDelta();
-    const rx = delta.regexes[0], sc = delta.scripts[0];
-    rx.id = rx.data.id = 'rx-' + suffix;
-    sc.id = sc.data.id = 'sc-' + suffix;
-    delete rx.name;
-    delete sc.name;
-    sc.data.data.mode = 'auto';
-    await applyOfficialOta(h.host, delta);
-    assert.deepEqual((await h.host.getCharRegexes()).map(r => r.id), [rx.id, 'rx-player-own']);
-    assert.deepEqual((await h.host.getCharScripts()).map(s => s.id), [sc.id, 'player-custom-helper']);
-  }
-  const scripts = await h.host.getCharScripts();
-  Object.assign(scripts[0].data, { playerTheme: 'red', mode: 'manual', custom: 8 });
-  await h.host.saveCharScripts(scripts);
-  await rollbackOfficialOta(h.host);
-  assert.deepEqual(await h.host.getCharRegexes(), before.regexes);
-  before.scripts[0].data = { playerTheme: 'red', mode: 'manual', custom: 8 };
-  assert.deepEqual(await h.host.getCharScripts(), before.scripts);
-});
-
-test('回退拒写且补偿也失败时，留下可再次恢复的未提交帧', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-  const before = await h.snapshotState();
-  await applyOfficialOta(h.host, makeSampleOtaDelta());
-  let scriptFailed = false;
-  h.setFault(({ op }) => {
-    if (op === 'replaceScriptTrees') return scriptFailed = true;
-    return scriptFailed && op === 'replaceTavernRegexes';
-  });
-  await assert.rejects(rollbackOfficialOta(h.host), /注入故障/);
-  assert.equal((await getOtaStatus(h.host)).pendingRecovery, true);
-  h.setFault(null);
-  await rollbackOfficialOta(h.host);
-  const final = await h.snapshotState();
-  for (const k of ['scripts', 'regexes', 'primaryBook']) assert.deepEqual(final[k], before[k]);
-});
-
-test('酒馆已停止或已完成流式生成不挡热更，正在生成仍受保护', () => {
-  const { host, mockWin } = createMockHostEnvironment();
-  for (const stream of [{}, { isStopped: true }, { isFinished: true }]) {
-    mockWin.SillyTavern = { getContext: () => ({ streamingProcessor: stream }) };
-    assert.equal(isHostGenerating(host), !stream.isStopped && !stream.isFinished);
-  }
-});
-
 test('工坊先于面板启动时，面板发布只读基础目录后立即合并，卸载无残留', () => {
   const { host, mockWin } = createMockHostEnvironment();
   delete mockWin.DALCgCatalog;
@@ -1747,9 +722,14 @@ test('工坊角色上传和本地角色库都拒绝不安全的变量名', async
 });
 
 test('普通作品首次安装和换版时先保存台账，最后仅替换一次脚本', async () => {
-  const h = createFaultInjectableOtaHarness();
+  const h=createMockHostEnvironment(),th=h.mockWin.TavernHelper;
+  const writes=[];
+  for(const key of ['replaceScriptTrees','insertOrAssignVariables']){
+    const initial=th[key];th[key]=(...args)=>{writes.push({op:key});return initial(...args);};
+  }
+  h.writeLog=writes;
   for (const version of [1, 2]) {
-    h.clearWriteLog();
+    writes.length=0;
     await executeImportPlan(h.host, buildImportPlan(h.host, { work: { id: 'demo', version },
       parts: [{ kind: 'script', op: 'add', data: { id: 'sc', name: '扩展', content: String(version) } }] }));
     assert.equal(h.writeLog.filter(w => w.op === 'replaceScriptTrees').length, 1);
@@ -1797,12 +777,13 @@ test('批量同步只请求已安装作品，沿用原选择并识别调序，�
   assert.deepEqual(await host.getCharRegexes(), []);
 });
 
-test('断网应急面板通过备份书找回无台账的未提交热更，双击只执行一次，拒写后原地提示并可重试', async t => {
-  const h = createFaultInjectableOtaHarness();
+test('断网应急面板显示丢失备份的作品和仅清记录入口，不改写原件', async t => {
+  const h = createMockHostEnvironment();
   const primaryBook = '约会大作战·主书';
-  const snapshot = { primaryBook, committed: false, prevVersion: '1.8.0', addedEntryNames: ['半写入'] };
-  h.books[BACKUP_BOOK_NAME] = [{ name: '[ota-backup] snapshot', content: JSON.stringify(snapshot) }];
-  h.books[primaryBook].push({ name: '半写入' });
+  h.vars.dal_workshop={books:{[primaryBook]:{installed:{demo:{workId:'demo',records:[
+    {kind:'entry',op:'replace',targetKey:'原件',name:'原件'},
+  ]}}}}};
+  const before=structuredClone(h.books);
   const noop = () => {};
   const nodes = {};
   function node(selector) {
@@ -1823,40 +804,13 @@ test('断网应急面板通过备份书找回无台账的未提交热更，双�
   api.open();
   node('[data-local-mgr]').click();
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(node('.offline').innerHTML, /恢复未完成的写入/);
-  assert.match(node('.offline').innerHTML, /data-off-ota-rb/);
-  h.setFault(s => s.op === 'replaceWorldbook' && s.target === primaryBook);
-  const button = node('[data-off-ota-rb]');
-  await Promise.all([button.click(), button.click()]);
-  assert.equal(h.writeLog.filter(w => w.target === primaryBook).length, 1);
-  assert.match(node('[data-off-error]').textContent, /注入故障/);
-  h.setFault(null);
-  await button.click();
-  assert.equal(h.books[primaryBook].some(e => e.name === '半写入'), false);
-  assert.equal(await getOtaStatus(h.host), null);
-  assert.doesNotMatch(node('.offline').innerHTML, /data-off-ota-rb/);
+  assert.match(node('.offline').innerHTML,/缺少原件备份/);
+  assert.match(node('.offline').innerHTML,/data-off-clear="demo">仅清记录/);
+  assert.deepEqual(h.books,before);
 });
 
-test('脚本接口同步拒写，宿主原地修改主书和正则时，回退补偿仍恢复原内容', async () => {
-  const h = createFaultInjectableOtaHarness();
-  await h.seedBaseComponents();
-  await applyOfficialOta(h.host, makeSampleOtaDelta());
-  const before = await h.snapshotState();
-  const saveWorldbook = h.host.saveWorldbook;
-  h.host.saveWorldbook = (book, entries) => {
-    if (book === BACKUP_BOOK_NAME) return saveWorldbook(book, entries);
-    h.books[book].splice(0, h.books[book].length, ...entries);
-  };
-  const regexes = await h.host.getCharRegexes();
-  h.host.saveCharRegexes = list => regexes.splice(0, regexes.length, ...list);
-  h.host.saveCharScripts = () => { throw new Error('接口拒写'); };
-  await assert.rejects(rollbackOfficialOta(h.host), /接口拒写/);
-  assert.deepEqual(await h.snapshotState(), before);
-});
-
-test('主卡开场同步直接使用模块，即使脚本只有几十字节且没有旧锚点', async t => {
-  const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+async function syncFixture(t) {
+  const { mkdirSync, copyFileSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const root = mkdtempSync(join(tmpdir(), 'dal-sync-test-'));
   t.after(() => rmSync(root, {recursive:true, force:true}));
@@ -1868,9 +822,10 @@ test('主卡开场同步直接使用模块，即使脚本只有几十字节且�
   }
   source('src/card/profile.json','{"character_version":"9.2.7","world_name":"测试书"}');
   source('src/frontend/opening/data/tree-thumbnails.json', '{}');
-  source('src/frontend/opening/data/catalog.js', 'globalThis.DALOpeningCatalog={SPIRITS:[]};');
+  const origins = {cdn:'https://images.invalid/assets/', workshop:'https://studio.invalid'};
+  source('src/media/origins.json', JSON.stringify(origins));
+  source('src/frontend/opening/data/catalog.js', 'module.exports={SPIRITS:[]};');
   source('src/frontend/panel/data/chat-avatar-files.json', '{}');
-  source('src/frontend/panel/data/chat-avatar-squares.js', '');
   source('src/frontend/panel/data/cg-catalog.js', 'module.exports={assets:[]};');
   source('src/frontend/panel/data/worldbook-projection-defaults.js', 'module.exports=[];');
   source('src/frontend/panel/data/scene-art-sources.json', '[]');
@@ -1878,18 +833,38 @@ test('主卡开场同步直接使用模块，即使脚本只有几十字节且�
   source('src/frontend/panel/art/gal-fallback/manifest.json', '{"files":{"room-day":"fixture"}}');
   source('src/frontend/panel/art/gal-fallback/room-day.webp', 'fixture-image');
   const chunks = {'base.css':'body{}','base.body.html':'<p>开局</p>',
-    'runtime.modules.js':'window.moduleReady=true;', 'runtime.boot.ref.js':'window.boot();'};
+    'runtime.modules.js':'window.moduleReady=true;', 'runtime.boot.js':'window.boot();',
+    'workshop-bridge.js':'window.bridgeReady=true;\n'};
   source('tools/build-opening.mjs','export function buildOpening(opts){return opts.workshopBase ? '+ JSON.stringify(chunks) +' : {}}');
   mkdirSync(join(root,'tools'));
   mkdirSync(join(root,'site/shared'), {recursive:true});
   const sync = join(root, 'tools/sync-from-card-dev.mjs');
   copyFileSync(join(repoRoot,'tools/sync-from-card-dev.mjs'), sync);
-  execFileSync(process.execPath, [sync], {env:{...process.env, CARD_DEV_ROOT:card}});
+  writeFileSync(join(root, 'tools/base-meta.json'), JSON.stringify({ baseCardFile:'v1.6.json', baseSha256:'obsolete' }));
+  const run = (...args) => execFileSync(process.execPath, [sync,...args], {
+    stdio:'pipe', env:{...process.env, CARD_DEV_ROOT:card},
+  });
+  writeFileSync(join(root, 'site/package.json'), '{"type":"module"}');
+  return {root, run, origins, source, chunks};
+}
+
+test('主卡开场同步直接使用模块，即使脚本只有几十字节且没有旧锚点', async t => {
+  const {root, run, chunks}=await syncFixture(t);
+  run();
   for (const [name, value] of Object.entries(chunks)) {
-    assert.equal(readFileSync(join(root,'opening/base',name),'utf8'), value + '\n');
+    const directory = name === 'workshop-bridge.js' ? 'opening' : 'opening/base';
+    assert.equal(readFileSync(join(root,directory,name),'utf8'), value.trimEnd() + '\n');
   }
   assert.equal(readFileSync(join(root,'site/web/art/gal-fallback/room-day.webp'),'utf8'), 'fixture-image');
-  assert.equal(JSON.parse(readFileSync(join(root,'tools/base-meta.json'),'utf8')).baseVersion, '9.2.7');
+  const meta = JSON.parse(readFileSync(join(root,'tools/base-meta.json'),'utf8'));
+  assert.equal(meta.baseVersion, '9.2.7');
+  assert.equal(meta.baseCardFile, undefined);
+  assert.equal(meta.baseSha256, undefined);
+  run('--check');
+  const bridge = join(root, 'opening/workshop-bridge.js');
+  writeFileSync(bridge, 'stale');
+  assert.throws(() => run('--check'), /workshop-bridge\.js/);
+  assert.equal(readFileSync(bridge, 'utf8'), 'stale', '校验只能报告差异，不能自动覆盖');
 });
 
 test('开局档满时新增和工坊批量导入都保留原件，同槽更新与置顶继续可用', async()=>{
@@ -1933,30 +908,34 @@ test('工坊写备份时区分乐观缓存和磁盘，拒写不改主书，列�
       return {ok:true,json:async()=>({entries:structuredClone(disk[name])})};
     };
     if(fault==='stale')th.getWorldbookNames=()=>[primary];
-    const run=()=>applyOfficialOta(host,makeSampleOtaDelta('1.9.4'));
+    const run=()=>executeImportPlan(host,buildImportPlan(host,{work:{id:'one'},parts:[
+      {kind:'entry',op:'add',data:{name:'新条目',content:'新正文'}}]}));
     if(fault==='none'){
       assert.equal((await run()).ok,true);
-      assert.ok(disk[BACKUP_BOOK_NAME].some(e=>e.name.includes('[ota-backup]')));
-      await rollbackOfficialOta(host,primary);
+      assert.ok(disk[BACKUP_BOOK_NAME].some(e=>e.name.includes('[backup] package:')));
+      await executeUninstallWork(host,'one');
+      assert.deepEqual(disk[primary],before);
     }else{
       await assert.rejects(run);
       assert.deepEqual(disk[primary],before);
-      assert.equal((await loadCurrentLedger(host,primary)).ota,undefined);
+      assert.deepEqual((await loadCurrentLedger(host,primary)).installed,{});
     }
     assert.equal(disk[BACKUP_BOOK_NAME][0].content,'不能误删');
   }
 });
 
-test('停用后手改也留档，找不到目标和空主书不登记幽灵作品',async()=>{
+test('卸载停用部件只恢复开关，手改留在原条目；找不到目标和空主书不登记幽灵作品',async()=>{
   const {host,books}=createMockHostEnvironment(),primary='约会大作战·主书',name=books[primary][0].name;
   const work={id:'disable',title:'测试',version:1,wbMode:'merge'};
   const part={ord:0,kind:'entry',op:'disable',name,targetKey:name,targetName:name,data:{}};
   const plan=p=>buildImportPlan(host,{work,parts:[p]});
+  const original=structuredClone(books[primary]);
   await executeImportPlan(host,plan(part));
+  assert.equal(books[primary][0].enabled,false);
   books[primary][0].content='新增笔记';
   await executeUninstallWork(host,work.id);
-  assert.equal(books[primary][0].content,'原版狂三内容');
-  assert.ok(books[primary].some(e=>e.name.startsWith('【卸载留档】')&&!e.enabled&&e.content==='新增笔记'));
+  original[0].content='新增笔记';
+  assert.deepEqual(books[primary],original);
   await assert.rejects(executeImportPlan(host,plan({...part,targetKey:'缺失的原件',targetName:'缺失的原件'})),/未找到/);
   books[primary]=[];
   await assert.rejects(executeImportPlan(host,plan({...part,op:'add',data:{name:'新地点',content:'附加'}})),/主世界书/);
@@ -2005,10 +984,7 @@ test('酒馆缓存显示空书但磁盘已有备份时只读提示，保存读�
   await host.saveWorldbook(BACKUP_BOOK_NAME,books[BACKUP_BOOK_NAME]);
   assert.equal(writes,1);
   books['约会大作战·主书']=[];
-  const result=await checkOfficialOta(host,'https://example.test');
-  assert.equal(result.hasUpdate,false);
-  assert.match(result.blockedReason,/还有 1 条.*刷新酒馆/);
-  assert.doesNotMatch(result.blockedReason,/导入角色卡的世界书/);
+  await assert.rejects(extractFromCard(host),/还有 1 条.*刷新酒馆/);
 });
 
 test('宿主沿用同一数组时，普通模组后续步骤失败仍能恢复书与脚本',async()=>{
@@ -2032,114 +1008,217 @@ test('宿主沿用同一数组时，普通模组后续步骤失败仍能恢复�
   assert.deepEqual({rows:books[primary],scripts},original);
 });
 
-test('只改顺序或深度时不换正文，独立保留手改字段和热更后的修改', async () => {
-  for (const force of [false, true]) {
-    const {host, books} = createMockHostEnvironment();
-    const name = '[通讯] 小手机往来';
-    const row = () => books['约会大作战·主书'].find(e => e.name === name);
-    const data = {uid:285, name, content:'官方', enabled:true, position:{type:'at_depth', order:3386, depth:2}};
-    const init = {...data, content:'我的', enabled:false, position:{...data.position, order:3390, depth:1}};
-    books['约会大作战·主书'].push(structuredClone(init));
-    const hashes = await collectLocalCardHashes(host);
-    assert.deepEqual(hashes.positions[name], [3390,1]);
-    const item = {data, previousPosition:[3385,1], likelyUserModified:true};
-    const delta = {original:{cardVersion:'2.0.3'}, entries:[item]};
-    const changes = classifyOtaEntryChanges(delta, hashes);
-    assert.equal(changes.positionConflicts.length, 1);
-    await applyOfficialOta(host, delta, {preserveUserEdits:!force});
-    assert.equal(row().content, force ? '官方' : '我的');
-    assert.equal(row().enabled, false);
-    assert.equal(row().position.order, force ? 3386 : 3390);
-    assert.equal(row().position.depth, 2);
-    if (!force) row().content = '改于更新之后';
-    row().position.depth = 3;
-    await rollbackOfficialOta(host);
-    assert.equal(row().content, force ? '我的' : '改于更新之后');
-    assert.deepEqual(row().position, {...init.position, depth:3});
-  }
-});
-
-test('纯顺序升级保留原条目及开关，回退只还原写入过的字段', async () => {
-  const {host, books} = createMockHostEnvironment();
-  const saved = () => books['约会大作战·主书'][0];
-  saved().position.depth = 1;
-  const prior = structuredClone(saved());
-  const item = { positionOnly:true, previousPosition:[10,1],
-    data:{name:prior.name, content:'不能写回', position:{order:20,depth:1}} };
-  const delta = { original:{cardVersion:'2.0.3'},entries:[item] };
-  await applyOfficialOta(host,delta);
-  assert.deepEqual(saved(), {...prior,position:{...prior.position,order:20}});
-  saved().position.depth = 8;
-  saved().content = '新手改';
-  await rollbackOfficialOta(host);
-  assert.deepEqual(saved(), {...prior,content:'新手改',position:{...prior.position,depth:8}});
-});
-
-test('提取使用本书热更后的官方指纹，保留手改和纯顺序变化，回退不遗留新指纹', async () => {
+test('提取按随入口同步的原件指纹比对，保留手改和纯顺序变化', async t => {
   const { host, books } = createMockHostEnvironment();
   const rows = () => books['约会大作战·主书'];
   const revised = normalizeEntry({...rows()[0], content:'采用官方新版'});
   const local = normalizeEntry({name:'保留我的文字',content:'本地稿'});
   rows().push(local);
-  const entries = [revised, {...local,content:'官方稿'}].map(data=>({
-    data, likelyUserModified:true, name:data.name,
-    legacyHash:sha256Hex(workHashInput('entry', data)),
-  }));
+  rows()[0]=revised;
   const regex = normalizeRegex({id:'rx-1',script_name:'章节展示',find_regex:'章节',replace_string:'卷'});
-  const regexes = [{data:regex, hash:sha256Hex(workHashInput('regex',regex))}];
-  await applyOfficialOta(host, {original:{cardVersion:'2.0.6'},entries,regexes}, {overwriteNames:[revised.name]});
+  await host.saveCharRegexes([regex]);
+  globalThis.__DAL_WORKSHOP_BASE__={
+    entry:{[revised.name]:sha256Hex(workHashInput('entry',revised)),[local.name]:sha256Hex(workHashInput('entry',{...local,content:'官方稿'}))},
+    regex:{[regex.id]:sha256Hex(workHashInput('regex',regex))},
+  };
+  t.after(()=>{delete globalThis.__DAL_WORKSHOP_BASE__;});
   const drafts = async () => (await extractFromCard(host)).items.map(r=>[r.name,r.op]);
   assert.deepEqual(await drafts(),[[local.name,'replace']]);
   rows()[0].position.order++;
   (await host.getCharRegexes())[0].replace_string = '新卷';
   assert.deepEqual(await drafts(),[[revised.name,'replace'],[local.name,'replace'],['章节展示','replace']]);
-  await rollbackOfficialOta(host);
-  assert.equal((await loadCurrentLedger(host)).ota?.sourceHashes, undefined);
 });
 
-test('热更按条选择正文和位置，不向检查接口发送手改正文，更新与回退各自保留本地另存', async () => {
-  const {host, books} = createMockHostEnvironment();
-  const primary = '约会大作战·主书';
-  const entries = ['甲','乙','丙'].map((name, i) => ({
-    name, data: { uid: 91+i, name, content: '新版'+name, position:{order:20,depth:2}, strategy: {keys:[name]} },
-    previousPosition: [10,2], likelyUserModified: i < 2, positionOnly: i === 2,
-  }));
-  const before = entries.map(({data}, i) => ({...data, content: i < 2 ? '我的正文'+i : data.content,
-    position: {order: i === 2 ? 30 : 10, depth:2}, enabled: i !== 1}));
-  books[primary].push(...structuredClone(before));
-  host.fetchJson = async (_, req) => {
-    assert.equal(JSON.parse(req.body).preview, true);
-    assert.doesNotMatch(req.body, /我的正文/);
-    return { hasUpdate: true, previewEntries: entries };
-  };
-  const check = await checkOfficialOta(host, 'http://127.0.0.1:8790', true);
-  assert.deepEqual(check.conflicts.map(c=>c.name), ['甲','乙','丙']);
-  assert.match(check.conflicts[0].local, /我的正文0/);
-  assert.match(check.conflicts[0].official, /新版甲/);
-  assert.equal(check.conflicts[2].position, true);
-  const result = await applyOfficialOta(host, {original:{cardVersion:'2.0.6'},entries},
-    {overwriteNames:['乙','丙'],preserveUserEdits:false});
-  assert.deepEqual(result.preservedEntryNames, ['甲']);
-  const row = name => books[primary].find(e=>e.name===name);
-  assert.equal(row('甲').content, '我的正文0');
-  assert.equal(row('甲').position.order, 20);
-  assert.equal(row('乙').content, '新版乙');
-  assert.equal(row('乙').enabled, false);
-  assert.equal(row('[手改留档] 乙').content, '我的正文1');
-  assert.equal(row('[手改留档] 乙').enabled, false);
-  assert.equal(row('丙').position.order, 20);
-  assert.equal(row('[手改留档] 丙').position.order, 30);
-  assert.ok(books[BACKUP_BOOK_NAME].some(e=>e.name.startsWith('[ota-official-new]') && e.content.includes('新版甲')));
-  await rollbackOfficialOta(host);
-  assert.equal(row('乙').content, '我的正文1');
-  assert.deepEqual(row('丙').position, before[2].position);
-  const again = () => applyOfficialOta(host,{original:{cardVersion:'2.0.6'},entries},{overwriteNames:['乙','丙']});
-  const replay = await again();
-  assert.equal(replay.updated.archivedEntries,0);
-  assert.equal(books[primary].filter(e=>e.name.startsWith('[手改留档]')).length,2);
-  await rollbackOfficialOta(host);
-  row('乙').content='第二次私人补充';
-  await again();
-  assert.equal(row('[手改留档] 乙 (2)').content,'第二次私人补充');
-  assert.equal(row('[手改留档] 乙').content,'我的正文1');
+test('P21 工坊先加载或先卸载不重复转交面板，后装的返回脚本和原异步处理器均保留',async()=>{
+  const {mockWin}=createMockHostEnvironment();
+  const key=Symbol.for('date-a-live.back-chain');
+  let hits=0,native=0;
+  const fallback=async name=>{native++;return name;};
+  mockWin.__TAURITAVERN_HANDLE_BACK__=fallback;
+  const {cleanup,api}=startWorkshopEntry(mockWin);
+  try{
+    const back=mockWin.__TAURITAVERN_HANDLE_BACK__;
+    assert.equal(typeof mockWin[key]?.register,'function');
+    const remove=mockWin[key].register(10,()=>{hits++;return true;});
+    let active=true;
+    api.isOpen=()=>active;api.back=()=>{active=false;return true;};
+    assert.equal(await back('works'),true);assert.equal(hits,0);assert.equal(native,0);
+    assert.equal(await back('panel'),true);assert.equal(hits,1);
+    const outer=arg=>back(arg);
+    mockWin.__TAURITAVERN_HANDLE_BACK__=outer;
+    cleanup();
+    assert.equal(await outer('panel'),true);assert.equal(hits,2);
+    remove();
+    assert.equal(mockWin.__TAURITAVERN_HANDLE_BACK__,outer);
+    assert.equal(await outer('native'),'native');assert.equal(native,1);
+    assert.equal(mockWin[key],undefined);
+  }finally{cleanup()}
+});
+
+test('P21 工坊识别独立脚本记录的版本，普通进入不请求官方清单且只有作品查新标记',async()=>{
+  const {mockWin} = createMockHostEnvironment();
+  const info = {characterId:0,characters:[{data:{character_version:'2.0.6',extensions:{dal_update:{version:'2.1.1'}}}}]};
+  mockWin.SillyTavern = {getContext:()=>info};
+  const host=createStHost(mockWin);
+  assert.equal(host.currentCardVersion(),'2.1.1');
+  const entry=startWorkshopEntry(mockWin);
+  try {
+    assert.equal(entry.api.checkOta,undefined);
+    assert.equal(entry.api.hasUpdates(),false);
+    assert.equal(entry.api.getEffectiveVersion(),'2.1.1');
+    delete info.characters[0].data.extensions.dal_update;
+    assert.equal(entry.api.getEffectiveVersion(),'2.0.6');
+  } finally {entry.cleanup();}
+});
+
+test('工坊同步只落媒体路径，重载派生配置即可拼接完整 CG 地址', async t => {
+  const {root, run, source, origins}=await syncFixture(t);
+  source('src/frontend/panel/data/cg-catalog.js',
+    "const base=require('../../../media/origins.json').cdn+'panel/cg/';module.exports={assets:[{id:'cover',file:'one.webp'}],publicBase:base,resolveUrl:item=>base+item.file};");
+  source('src/frontend/opening/data/avatar-presets.js', "module.exports=[['preset:sq_sample','甲·冬服','panel/dialogue/squares/sample.webp']];");
+  source('src/frontend/opening/data/catalog.js', "module.exports={SPIRITS:[],PLAYER_AVATAR_PRESETS:require('./avatar-presets.js')};");
+  source('src/frontend/panel/art/dialogue/squares/sample.webp','demo');
+  run();
+  run('--check');
+  const file=join(root,'site/shared/cg-catalog.js');
+  const code=readFileSync(file,'utf8');
+  assert.ok(!code.includes(origins.cdn) && code.includes('panel/cg/one.webp'));
+  const {BUILTIN_CGS}=await import(pathToFileURL(file));
+  const {BUILTIN_AVATARS}=await import(pathToFileURL(join(root,'site/shared/card-catalog.js')));
+  const {MEDIA_ORIGINS:config}=await import(pathToFileURL(join(root,'site/shared/media-origins.js')));
+  assert.deepEqual(config, origins);
+  assert.ok(Object.isFrozen(config));
+  assert.equal(BUILTIN_CGS[0].url,origins.cdn+'panel/cg/one.webp');
+  assert.equal(BUILTIN_AVATARS[0].relFile,'dialogue/squares/sample.webp');
+  source('src/media/origins.json', JSON.stringify({...origins,cdn:'https://next.invalid/media/'}));
+  assert.throws(()=>run('--check'),/media-origins\.js/);
+  run();
+  assert.equal(readFileSync(file,'utf8'),code,'切换图床不应重写作品目录');
+});
+
+test('紧凑图只清同角色已核实的旧哈希，--check 或新图损坏时保留旧图', async t=>{
+  const {root,run,source}=await syncFixture(t);
+  const {existsSync}=await import('node:fs');
+  const name=(id,text)=>id+'-'+createHash('sha256').update(text).digest('hex').slice(0,10)+'.webp';
+  const file=name('winter','fresh');
+  const rel='chat-avatars/compact/'+file, key='src/frontend/panel/art/'+rel;
+  source('src/frontend/panel/data/chat-avatar-files.json',JSON.stringify({[rel]:key}));
+  source('src/frontend/opening/data/catalog.js',
+    'module.exports={SPIRITS:[],ALL_SPIRIT_AVATAR_PRESETS:'+JSON.stringify([['preset:winter','甲·冬装','panel/'+rel]])+'};');
+  source(key,'fresh');
+  run();
+  const dir=join(root,'site/web/art/chat-avatars/compact');
+  const old=join(dir,name('winter','prior'));
+  const other=join(dir,name('other','custom'));
+  const edited=join(dir,name('winter','edited'));
+  writeFileSync(old,'prior');writeFileSync(other,'custom');writeFileSync(edited,'changed by hand');
+  assert.throws(()=>run('--check'),/winter-[a-f0-9]+\.webp/);
+  assert.equal(readFileSync(old,'utf8'),'prior');
+  source(key,'damaged');
+  assert.throws(()=>run(),/指纹|哈希/);
+  assert.equal(readFileSync(join(dir,file),'utf8'),'fresh');
+  assert.equal(readFileSync(old,'utf8'),'prior');
+  source(key,'fresh');
+  run();
+  run('--check');
+  assert.equal(existsSync(old),false);
+  assert.equal(readFileSync(other,'utf8'),'custom');
+  assert.equal(readFileSync(edited,'utf8'),'changed by hand');
+});
+
+test('工坊同步拒绝沿目录链接写入或清理紧凑图', async t=>{
+  const {root,run,source}=await syncFixture(t);
+  const {mkdirSync,readdirSync,symlinkSync,unlinkSync}=await import('node:fs');
+  const rel='chat-avatars/compact/winter-'+createHash('sha256').update('frame').digest('hex').slice(0,10)+'.webp';
+  const key='src/frontend/panel/art/'+rel;
+  source('src/frontend/panel/data/chat-avatar-files.json',JSON.stringify({[rel]:key}));
+  source(key,'frame');
+  const other=join(root,'untouched'), link=join(root,'site/web/art/chat-avatars');
+  mkdirSync(other);mkdirSync(dirname(link),{recursive:true});
+  symlinkSync(other,link,process.platform==='win32'?'junction':'dir');
+  try {
+    assert.throws(()=>run(),/链接/);
+    assert.deepEqual(readdirSync(other),[]);
+  } finally {
+    unlinkSync(link);
+  }
+});
+
+function cachedImages(win, initial = []) {
+  const records = new Map(initial), writes = [];
+  win.indexedDB = {open() {
+    const req = {result:{close(){}, transaction() {
+      const tx = {objectStore:()=>({
+        put(blob,key) { records.set(key,blob); writes.push(key); return {}; },
+        get(key) { return {result:records.get(key)}; }
+      })};
+      queueMicrotask(()=>tx.oncomplete());return tx;
+    }}};
+    queueMicrotask(()=>req.onsuccess());return req;
+  }};
+  return {records,writes};
+}
+
+test('图包只双写头像，同图兼作背景只上传一次，重新进卡也不回填大图',async()=>{
+  const {host,mockWin}=createMockHostEnvironment(), {writes,records}=cachedImages(mockWin);
+  const [bg,sprite,cg,avatar]=['1','2','3','4'].map(s=>s.repeat(64));
+  const images=Object.fromEntries([bg,sprite,cg,avatar].map(h=>[h,btoa('RIFF'+h)]));
+  const parts=[
+    {kind:'scene',data:{name:'街角',day:bg,dusk:avatar,night:bg}},
+    {kind:'standee',data:{character:'晴',images:{normal:sprite},anchors:{head:[34,50],facePx:26}}},
+    {kind:'cg',data:{id:'晴.01',image:cg,title:'街角'}},
+    {kind:'avatar',data:{roleName:'晴',image:avatar,variant:'默认'}}
+  ].map((p,ord)=>({...p,ord,op:'add',name:p.kind}));
+  const uploaded=[];
+  host.uploadUserImage=async hash=>{uploaded.push(hash);return '/user/images/dal-workshop/'+hash+'.webp';};
+  await executeImportPlan(host,{work:{id:'w-media',title:'街角',version:1},parts,images});
+  assert.deepEqual(uploaded,[bg,avatar,sprite,cg]);
+  assert.deepEqual(writes,['avatar:'+avatar]);
+  assert.equal(mockWin.__DAL_GAL_MEDIA_OVERRIDE__.scene[0].day,'/user/images/dal-workshop/'+bg+'.webp');
+  records.clear();writes.length=0;
+  const {hydrateMissingPhoneBlobs,avatarHashes}=await import('../entry/src/media.js');
+  mockWin.fetch = async url=>({ok:true,blob:async()=>new Blob([url])});
+  await hydrateMissingPhoneBlobs(host,avatarHashes(parts));
+  assert.deepEqual(writes,['avatar:'+avatar]);
+  assert.deepEqual([...avatarHashes([{kind:'spirit',data:{avatar:'avatar:'+avatar}},{kind:'save',data:{draft:{playerAvatar:'avatar:'+avatar}}}])],[avatar]);
+});
+
+test('开局作品存入备份书后，清空缓存再进卡会从存档槽和上次开局回填头像', async t=>{
+  const {host,mockWin}=createMockHostEnvironment(), {records,writes}=cachedImages(mockWin);
+  const bytes=Buffer.from('RIFF0000WEBPVP8 '+'0'.repeat(32)), hash=sha256Hex(bytes);
+  const lastHash='b'.repeat(64);
+  const draft={world:'none',gender:'女',playerAvatar:'avatar:'+hash};
+  await importBundle(host,{},{
+    work:{id:'local:save',title:'清晨'}, parts:[{kind:'save',data:{name:'清晨',draft}}],
+    images:{[hash]:bytes.toString('base64')},
+  });
+  const [part]=(await loadCurrentLedger(host)).installed['local:save'].parts;
+  assert.equal(part.textIndex,0);
+  assert.equal(part.data,undefined);
+  assert.deepEqual(writes,['avatar:'+hash]);
+  const {upsertSaveSlot}=await import('../entry/src/saves.js');
+  await upsertSaveSlot(host,{isLast:true,draft:{...draft,customSpirits:[{avatar:'avatar:'+lastHash}]}});
+  records.clear();writes.length=0;
+  const requests=[];
+  mockWin.fetch=async url=>{requests.push(url);return {ok:true,blob:async()=>new Blob([bytes])};};
+  let hydrate;
+  t.mock.method(globalThis,'setTimeout',fn=>{hydrate=fn;});
+  const {cleanup}=startWorkshopEntry(mockWin);
+  t.after(cleanup);
+  await new Promise(setImmediate);
+  assert.deepEqual(requests,[]);
+  hydrate?.();
+  await new Promise(setImmediate);
+  assert.deepEqual(requests,[hash,lastHash].map(h=>'/user/images/dal-workshop/'+h+'.webp'));
+  assert.deepEqual(writes,['avatar:'+hash,'avatar:'+lastHash]);
+});
+
+test('旧版图包仅有浏览器缓存时仍能导出原图，不补写副本', async()=>{
+  const bytes=Buffer.from('RIFF0000WEBPVP8 '+'0'.repeat(32));
+  const hash=sha256Hex(bytes), win={fetch:async()=>{throw Error('不应读取磁盘')}};
+  const {writes}=cachedImages(win,[['avatar:'+hash,new Blob([bytes])]]);
+  const {collectMedia}=await import('../entry/src/media.js');
+  const result=await collectMedia({win},[{kind:'cg',data:{image:hash}}]);
+  assert.equal(result.images[hash],bytes.toString('base64'));
+  assert.equal(writes.length,0);
 });

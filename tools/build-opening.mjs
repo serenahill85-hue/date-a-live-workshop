@@ -1,11 +1,9 @@
-// 将 opening/base/* + opening/custom.css + opening/workshop-bridge.js + opening/bootstrap.js
-// 编译为：
-// 1) opening/dist/regex14-replace.txt（供 merge-card.mjs 写入角色正则 #14 replaceString）
-// 2) preview/opening-preview.html 與 site/web/opening-preview.html（独立浏览器可交互预览页，内联真实卡内入口浮层与演示数据！）
+// 从主卡同步的开场模块和本仓卡内入口生成可交互预览。整卡的正则和脚本由主卡工程构建。
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MEDIA_ORIGINS } from '../site/shared/media-origins.js';
 import { BUILTIN_AVATARS } from '../site/shared/card-catalog.js';
 import { bundleEntryCode } from '../site/entry/build.mjs';
 
@@ -13,49 +11,22 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const openingDir = join(repoRoot, 'opening');
 
-export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790') {
+export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 'http://localhost:8790', outputRoot = repoRoot, check = false) {
   const baseCss = readFileSync(join(openingDir, 'base', 'base.css'), 'utf8');
-  const customCss = readFileSync(join(openingDir, 'custom.css'), 'utf8');
   const bodyHtml = readFileSync(join(openingDir, 'base', 'base.body.html'), 'utf8');
   const runtimeModules = readFileSync(join(openingDir, 'base', 'runtime.modules.js'), 'utf8');
   const workshopBridge = readFileSync(join(openingDir, 'workshop-bridge.js'), 'utf8');
-  const bootstrapJs = readFileSync(join(openingDir, 'bootstrap.js'), 'utf8');
+  const bootstrapJs = readFileSync(join(openingDir, 'base', 'runtime.boot.js'), 'utf8');
 
   const cleanOrigin = String(siteOrigin || 'http://localhost:8790').replace(/\/+$/, '');
-  const combinedJs = `var __DAL_WORKSHOP_FALLBACK_ORIGIN__ = ${JSON.stringify(cleanOrigin)};\n${runtimeModules}\n;\n${workshopBridge}\n;\n${bootstrapJs}`;
+  const combinedJs = `var __DAL_WORKSHOP_FALLBACK_ORIGIN__ = ${JSON.stringify(cleanOrigin)};\nwindow.DALMediaOrigins = ${JSON.stringify(MEDIA_ORIGINS)};\n${runtimeModules}\n;\n${workshopBridge}\n;\n${bootstrapJs}`;
   const b64Js = Buffer.from(combinedJs, 'utf8').toString('base64');
 
-  // 1. 角色卡正则 #14 的正式替换文本（保持与原卡完全一致的 ```html 单文件结构）
-  const cardHtml = [
-    '<!DOCTYPE html>',
-    '<html lang="zh-CN">',
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<title>约会大作战 · 开场建档</title>',
-    '<style>',
-    baseCss,
-    customCss,
-    '</style>',
-    '</head>',
-    '<body>',
-    bodyHtml,
-    `<script src="data:text/javascript;charset=utf-8;base64,${b64Js}"></script>`,
-    '</body>',
-    '</html>',
-  ].join('\n');
-
-  const regexReplaceString = '```html\n' + cardHtml + '\n```';
-
-  const distDir = join(openingDir, 'dist');
-  mkdirSync(distDir, { recursive: true });
-  writeFileSync(join(distDir, 'regex14-replace.txt'), regexReplaceString, 'utf8');
-
-  // 2. 生成浏览器可直接点开验收的交互式 HTML 预览页（预装模拟酒馆宿主 + 真实创意工坊浮层脚本 + 2 位演示工坊精灵）
-  const entryBundle = bundleEntryCode(siteOrigin);
+  // 预览专用的酒馆接口和样例数据不进入主卡。
+  const entryBundle = bundleEntryCode(cleanOrigin);
   const previewSeedScript = `
   (function() {
-    var apiOrigin = ${JSON.stringify(siteOrigin)};
+    var apiOrigin = ${JSON.stringify(cleanOrigin)};
     window.__DAL_PREVIEW_API_ORIGIN__ = apiOrigin;
     window.__DAL_PREVIEW_ART_BASE__ = apiOrigin + '/art';
 
@@ -226,7 +197,6 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
     '<title>【本地验收预览】约会大作战 · 开场建档 + 创意工坊联动</title>',
     '<style>',
     baseCss,
-    customCss,
     '</style>',
     '</head>',
     '<body>',
@@ -237,18 +207,26 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
     '</html>',
   ].join('\n');
 
-  const previewDir = join(repoRoot, 'preview');
-  mkdirSync(previewDir, { recursive: true });
-  writeFileSync(join(previewDir, 'opening-preview.html'), previewHtml, 'utf8');
-  writeFileSync(join(repoRoot, 'site', 'web', 'opening-preview.html'), previewHtml, 'utf8');
+  const previewDir = join(outputRoot, 'preview');
+  const webDir = join(outputRoot, 'site', 'web');
+  for (const dir of [webDir,previewDir]) {
+    const file = join(dir,'opening-preview.html');
+    if(check) {
+      if(readFileSync(file,'utf8')!==previewHtml) throw Error('工坊预览与源码不一致 '+file);
+    } else {
+      mkdirSync(dir,{recursive:true});
+      writeFileSync(file,previewHtml,'utf8');
+    }
+  }
 
   return {
-    regexReplaceLength: regexReplaceString.length,
     previewPath: join(previewDir, 'opening-preview.html'),
   };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  const res = buildOpeningArtifacts();
-  console.log(`[build-opening] 已生成正则 #14 替换串 (${(res.regexReplaceLength / 1024).toFixed(1)} KB) 与交互预览页 ${res.previewPath}`);
+  const check = process.argv.includes('--check');
+  const dest = process.argv.indexOf('--out-root');
+  const res = buildOpeningArtifacts(undefined,dest>0 ? resolve(process.argv[dest+1]) : undefined,check);
+  console.log('[build-opening] '+(check?'核验通过 ':'已生成工坊交互预览页 ')+res.previewPath);
 }

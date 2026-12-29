@@ -25,7 +25,8 @@
     </div>
     <div class="dal-title-wrap" id="openingTitleWrap">
       <div class="dal-ripple dal-title-ripple" aria-hidden="true"><i></i><i></i><i></i></div>
-      <img class="dal-title-logo" src="https://birdimage.kdns.fr/PicGo/DateaLive/LOGO.png" alt="约会大作战 Date A Live" loading="eager" decoding="async">
+      <img class="dal-title-logo" data-dal-src="LOGO.png" alt="约会大作战 Date A Live" loading="eager" decoding="async">
+      <strong id="dalTitleFallback" class="dal-title-fallback" hidden>约会大作战</strong>
       <div class="dal-title-rule" aria-hidden="true"></div>
       <div class="dal-title-actions" id="openingTitleActions">
         <button class="dal-btn" id="btnResume" type="button" hidden>继续建档</button>
@@ -89,8 +90,8 @@
                 <span class="protagonist-stage-monogram" id="dalProtagonistMonogram">士道</span>
               </div>
               <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shido">
-                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" src="https://birdimage.kdns.fr/PicGo/DateaLive/opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
-                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" src="https://birdimage.kdns.fr/PicGo/DateaLive/opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
+                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
+                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
                 <span class="strip-label"><span class="strip-name">五河士道</span></span>
               </button>
               <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="true" data-protagonist-key="player">
@@ -99,8 +100,8 @@
                 <span class="strip-label"><span class="strip-name">玩家</span></span>
               </button>
               <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shiori">
-                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" src="https://birdimage.kdns.fr/PicGo/DateaLive/opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
-                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" src="https://birdimage.kdns.fr/PicGo/DateaLive/opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
+                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
+                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
                 <span class="strip-label"><span class="strip-name">五河士织</span></span>
               </button>
             </div>
@@ -504,7 +505,7 @@
     </div>
 
     <div id="openingChoices">
-      <img class="dal-opening-panorama" src="https://birdimage.kdns.fr/PicGo/DateaLive/opening/spacequake-panorama.webp" onerror="this.hidden=true" width="2172" height="724" loading="lazy" decoding="async" alt="天宫市上空，巨大的空间震弧面越过群山和街区">
+      <img class="dal-opening-panorama" data-dal-src="opening/spacequake-panorama.webp" width="2172" height="724" loading="lazy" decoding="async" alt="天宫市上空，巨大的空间震弧面越过群山和街区">
       <div class="dal-opening-paths">
         <button type="button" id="choosePresetOpening" aria-controls="presetScenePanel">
           <strong>预设开场白</strong><span>从写好的故事中选一篇，直接阅读开场。</span>
@@ -661,7 +662,6 @@
         </div>
       </div>
     </fieldset>
-
     <fieldset class="dal-scene-facts" id="openingGalSettings">
       <legend>本局演出</legend>
       <div class="dal-scene-fact-grid">
@@ -676,7 +676,6 @@
       </div>
       <small id="openingGalHint" role="status" hidden>已开启 Gal 剧场，开场发送后将自动进入舞台。点一下补全，再点推进。读完可点选、微调或自由输入。Esc 暂回聊天。</small>
     </fieldset>
-
     <details class="dal-adv" id="sumOpeningBody" open>
       <summary id="sumOpeningLabel">开场白</summary>
       <p class="dal-opening-message" id="sumOpeningText"></p>

@@ -154,7 +154,16 @@ export function categorizeEntry(name) {
   return '其他';
 }
 
-/** 保护规则校验：拦截 [本局] 5 槽与入口脚本本身，限制剧情/主角条禁停用 */
+// 工坊与官方更新两个入口不能由作品包提供、改写或停用。
+export function protectedScript(id, name) {
+  for (const value of [id,name]) {
+    const key = String(value || '').trim();
+    if (key === ENTRY_SCRIPT_ID || key === ENTRY_SCRIPT_NAME) return ENTRY_SCRIPT_NAME;
+    if (key === 'dal-updater-v1' || key === '约战 · 在线更新') return '约战 · 在线更新';
+  }
+  return '';
+}
+
 export function checkTargetGuard(kind, op, nameOrId, altName = '') {
   if (kind === 'entry') {
     const nm = String(nameOrId ?? '').trim();
@@ -167,11 +176,8 @@ export function checkTargetGuard(kind, op, nameOrId, altName = '') {
     }
   }
   if (kind === 'script') {
-    const id = String(nameOrId ?? '').trim();
-    const nm = String(altName ?? '').trim();
-    if (id === ENTRY_SCRIPT_ID || nm === ENTRY_SCRIPT_NAME || id === ENTRY_SCRIPT_NAME) {
-      throw new PartError(`不能新增、替换或停用「${ENTRY_SCRIPT_NAME}」入口脚本本身`);
-    }
+    const reserved = protectedScript(nameOrId,altName);
+    if (reserved) throw new PartError(`不能新增、替换或停用「${reserved}」入口脚本本身`);
   }
 }
 
@@ -300,10 +306,23 @@ export function sanitizeDraftForPublish(rawDraft) {
     Object.assign(d.playerSpirit, inverse);
   }
   if (Array.isArray(d.customSpirits)) {
-    if (d.customSpirits.length > 3) throw new PartError('单份开局存档最多包含 3 位本局原创精灵');
-    d.customSpirits = d.customSpirits.map((sp, i) => {
+    // Reserve every supplied ID before filling gaps in old imported drafts.
+    // Otherwise generating oc-5 for a missing ID may move the encounter target.
+    const validId = id => typeof id === 'string' && /^oc-[1-9]\d{0,8}$/.test(id);
+    const ids = new Set();
+    for (const sp of d.customSpirits) if (validId(sp?.id)) {
+      if (ids.has(sp.id)) throw new PartError('开局存档的原创角色标识重复');
+      ids.add(sp.id);
+    }
+    let nextId = 1;
+    d.customSpirits = d.customSpirits.map((sp,i) => {
       const norm = normalizeSpirit(sp);
-      const id = typeof sp?.id === 'string' && /^oc-[1-9]\d{0,8}$/.test(sp.id) ? sp.id : `oc-${i + 1}`;
+      let id = sp?.id;
+      if (!validId(id)) {
+        id = 'oc-' + (i+1);
+        while (ids.has(id)) id = 'oc-' + nextId++;
+        ids.add(id);
+      }
       return {
         id,
         ...norm,
@@ -848,16 +867,6 @@ export function stableStringify(value) {
 // 模组投稿和卸载仍需识别纯元数据改动，并兼容旧作品对照值。
 export function workHashInput(kind, data) {
   return `${kind}:${stableStringify(contentOf(kind, data))}`;
-}
-
-// OTA 仅把正文、主副触发词的变化视为玩家手改。不要裁掉正文里的空格或空行。
-export function hashInput(kind, data) {
-  if (kind !== 'entry') return workHashInput(kind, data);
-  return 'entry:' + stableStringify({
-    content: String(data.content ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, ''),
-    keys: keyList(data.strategy?.keys ?? data.key ?? data.keys),
-    secondary_keys: secondaryKeys(data),
-  });
 }
 
 /** 根据作品内含部件推算所属分区（主分区 + 全部命中分区） */

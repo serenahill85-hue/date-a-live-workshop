@@ -1,16 +1,43 @@
 #!/usr/bin/env node
-// 直接从主卡工程源码仓（../date-a-live-card-dev）确定性同步：
-// 1. site/shared/card-catalog.js（内置精灵、头像、插画、相册和世界书保护表）
-// 2. site/web/art/ 预览静态 WebP（不再依赖旧版整卡内嵌 dal_art，完美兼容 cloud-art 云图架构）
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// 从主卡工程单向同步开场、共享目录与预览素材。--check 只比较，不写文件。
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
-import vm from 'node:vm';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const ROOT = resolve(import.meta.dirname, '..');
 const CARD_DEV = resolve(process.env.CARD_DEV_ROOT || join(ROOT, '..', 'date-a-live-card-dev'));
+const check = process.argv.includes('--check');
+if (process.argv.slice(2).some(arg => arg !== '--check')) throw new Error('用法：node tools/sync-from-card-dev.mjs [--check]');
+const stale = [];
+function localFile(root, file) {
+  const rel = relative(root, file);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) throw Error('同步路径越界 ' + rel);
+  let here = root;
+  for (const part of rel.split(sep)) {
+    here = join(here, part);
+    if (lstatSync(here, {throwIfNoEntry:false})?.isSymbolicLink()) throw Error('拒绝沿链接同步 ' + rel);
+  }
+  return file;
+}
+function syncOutput(dest, content) {
+  localFile(ROOT, dest);
+  if (existsSync(dest)) {
+    const current = readFileSync(dest);
+    const same = typeof content === 'string'
+      ? current.toString('utf8').replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n')
+      : current.equals(content);
+    if (same) return;
+  }
+  if (check) {
+    stale.push(relative(ROOT, dest));
+    return;
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, content);
+}
 
 if (!existsSync(join(CARD_DEV, 'src', 'card', 'profile.json'))) {
   throw new Error(`未找到主卡源码仓：${CARD_DEV}`);
@@ -26,15 +53,17 @@ const treePortraits = JSON.parse(
   readFileSync(join(CARD_DEV, 'src', 'frontend', 'opening', 'data', 'tree-thumbnails.json'), 'utf8'),
 );
 
-// 1. 加载 opening catalog（注入 treePortraits 以还原完整 treePortrait(idx) 几何焦点）
-const rawOpeningCatalog = readFileSync(
-  join(CARD_DEV, 'src', 'frontend', 'opening', 'data', 'catalog.js'),
-  'utf8',
-).replace('/* @opening-tree-portraits */ {}', JSON.stringify(treePortraits));
-const vmCtx = { globalThis: {} };
-vmCtx.window = vmCtx.globalThis;
-vm.runInNewContext(rawOpeningCatalog, vmCtx);
-const openingCatalog = vmCtx.globalThis.DALOpeningCatalog;
+// 1. CJS 与主卡读取同一份生命树和头像预设，无需从运行源码中截取数据块。
+const openingCatalog = require(join(CARD_DEV, 'src/frontend/opening/data/catalog.js'));
+const origins = JSON.parse(readFileSync(join(CARD_DEV, 'src/media/origins.json'), 'utf8'));
+for (const key of ['cdn','workshop']) {
+  const url = new URL(origins[key]);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw Error('无效的媒体来源 ' + key);
+  }
+}
+if (!origins.cdn.endsWith('/')) throw Error('媒体根路径必须以 / 结尾');
+const mediaPath = url => url?.startsWith(origins.cdn) ? url.slice(origins.cdn.length) : url;
 
 const builtinSpirits = openingCatalog.SPIRITS.map((s, idx) => {
   const tp = openingCatalog.treePortrait(idx) || (idx === 8 ? openingCatalog.treePortrait(9) : null);
@@ -62,48 +91,38 @@ const builtinSpirits = openingCatalog.SPIRITS.map((s, idx) => {
 const avatarFilesMap = JSON.parse(
   readFileSync(join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'chat-avatar-files.json'), 'utf8'),
 );
-const sqCode = readFileSync(
-  join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'chat-avatar-squares.js'),
-  'utf8',
-);
-const mapBlockMatch = /\}\)\([^,]+,\s*(\{[\s\S]*?\n\})\s*,/.exec(sqCode);
-const compactMap = mapBlockMatch ? vm.runInNewContext(`(${mapBlockMatch[1]})`) : {};
-
-const PANEL_PREFIX = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/';
-const builtInAvatars = [];
-const seenRel = new Set();
-
-for (const [presetKey, label, fullUrl] of openingCatalog.ALL_SPIRIT_AVATAR_PRESETS || []) {
-  const rel = String(fullUrl).replace(PANEL_PREFIX, '');
-  const segs = String(label).split('·');
-  seenRel.add(rel);
-  builtInAvatars.push({
-    key: presetKey.replace(/^preset:/, ''),
-    roleName: segs[0],
-    variant: segs.slice(1).join('·') || '默认',
-    relFile: rel,
-    artPath: `/art/${rel}`,
-  });
+const compactFolder = 'chat-avatars/compact/';
+const hashedAvatar = /^([a-zA-Z0-9_-]+)-([a-f0-9]{10})\.webp$/;
+const fingerprint = data => createHash('sha256').update(data).digest('hex').slice(0,10);
+const compactMap = new Map();
+for (const [key, path] of Object.entries(avatarFilesMap)) {
+  if (!key.startsWith(compactFolder)) continue;
+  const file = key.slice(compactFolder.length);
+  const match = hashedAvatar.exec(file);
+  if (!match || compactMap.has(match[1]) || path !== 'src/frontend/panel/art/' + key)
+    throw Error('紧凑头像清单不一致 ' + key);
+  compactMap.set(match[1], file);
 }
 
-for (const [presetKey, label, fullUrl] of openingCatalog.PLAYER_AVATAR_PRESETS || []) {
+const builtInAvatars = [];
+const seenRel = new Set();
+for (const [presetKey, label, url] of [
+  ...openingCatalog.ALL_SPIRIT_AVATAR_PRESETS || [],
+  ...openingCatalog.PLAYER_AVATAR_PRESETS || [],
+]) {
   if (!presetKey.startsWith('preset:')) continue;
-  let rel = '';
-  if (fullUrl.startsWith(PANEL_PREFIX)) {
-    rel = fullUrl.slice(PANEL_PREFIX.length);
-  } else if (presetKey === 'preset:shido_resonance') {
-    const hit = Object.keys(avatarFilesMap).find(k => k.startsWith('dialogue/squares/sq-shido-combat-'));
-    if (hit) rel = hit;
-  }
-  if (!rel || seenRel.has(rel)) continue;
+  const path = mediaPath(url);
+  if (!path?.startsWith('panel/')) throw Error('预设头像路径无效 ' + presetKey);
+  const rel = path.slice('panel/'.length);
+  if (seenRel.has(rel)) continue;
   seenRel.add(rel);
   const segs = String(label).split('·');
   builtInAvatars.push({
-    key: presetKey.replace(/^preset:/, ''),
+    key: presetKey.slice('preset:'.length),
     roleName: segs[0],
     variant: segs.slice(1).join('·') || '默认',
     relFile: rel,
-    artPath: `/art/${rel}`,
+    artPath: '/art/' + rel,
   });
 }
 
@@ -119,9 +138,9 @@ const EXTRA_ROLE_PREFIX = {
   yoshinon: '四糸奈',
 };
 
-for (const [shortKey, file] of Object.entries(compactMap)) {
-  const rel = `chat-avatars/compact/${file}`;
-  if (seenRel.has(rel) || !Object.hasOwn(avatarFilesMap, rel)) continue;
+for (const [shortKey, file] of compactMap) {
+  const rel = compactFolder + file;
+  if (seenRel.has(rel)) continue;
   seenRel.add(rel);
   const hit = Object.entries(EXTRA_ROLE_PREFIX).find(([p]) => shortKey === p || shortKey.startsWith(`${p}_`));
   const roleName = hit ? hit[1] : shortKey;
@@ -135,7 +154,7 @@ for (const [shortKey, file] of Object.entries(compactMap)) {
   });
 }
 
-// 3. 同步最新内置 CG 与相册照片目录（含云图 URL 与线索门控元数据，供工坊预览及云端热更直接复用）
+// 3. 同步最新内置 CG 与相册照片目录（目录只记相对路径，页面加载时解析）
 const cgCatalog = require(join(CARD_DEV, 'src', 'frontend', 'panel', 'data', 'cg-catalog.js'));
 const cgItems = (cgCatalog.assets || []).map(item => ({
   id: item.id,
@@ -148,7 +167,7 @@ const cgItems = (cgCatalog.assets || []).map(item => ({
   rating: item.rating,
   publicSocial: Boolean(item.publicSocial),
   cue: item.cue || item.title,
-  url: item.url || cgCatalog.resolveUrl(item),
+  url: mediaPath(item.url || cgCatalog.resolveUrl(item)),
   width: item.width || (item.kind === 'sp' ? 768 : 1152),
   height: item.height || (item.kind === 'sp' ? 1152 : 768),
   unlockLabel: item.unlockLabel || null,
@@ -159,7 +178,7 @@ const cgItems = (cgCatalog.assets || []).map(item => ({
 
 const cgIds = new Set();
 for (const item of cgItems) {
-  if (!item.id || cgIds.has(item.id) || !item.url?.startsWith(cgCatalog.publicBase)) {
+  if (!item.id || cgIds.has(item.id) || mediaPath(cgCatalog.publicBase) !== 'panel/cg/' || !item.url?.startsWith('panel/cg/')) {
     throw new Error('Missing or duplicate published CG: ' + item.id);
   }
   cgIds.add(item.id);
@@ -183,7 +202,7 @@ const coreRuleEntries = [
 
 const {buildOpening} = await import(pathToFileURL(join(CARD_DEV, 'tools', 'build-opening.mjs')));
 const openingBase = await buildOpening({workshopBase:true});
-const openingFiles = ['base.css','base.body.html','runtime.modules.js','runtime.boot.ref.js'];
+const openingFiles = ['base.css','base.body.html','runtime.modules.js','runtime.boot.js','workshop-bridge.js'];
 for (const name of openingFiles) {
   if (!openingBase[name]?.trim()) throw new Error('主卡开场构建没有提供 ' + name);
 }
@@ -192,10 +211,15 @@ for (const name of openingFiles) {
 const artOutRoot = join(ROOT, 'site', 'web', 'art');
 let syncedWebpCount = 0;
 function syncAsset(relKey, absSrc) {
-  if (!existsSync(absSrc)) return;
-  const dest = join(artOutRoot, relKey);
-  mkdirSync(dirname(dest), { recursive: true });
-  copyFileSync(absSrc, dest);
+  if (!/^[a-zA-Z0-9_/-]+\.webp$/.test(relKey)) throw Error('非法素材路径 ' + relKey);
+  const data = readFileSync(localFile(join(CARD_DEV, 'src/frontend'), absSrc));
+  if (relKey.startsWith(compactFolder)) {
+    const file = relKey.slice(compactFolder.length);
+    const match = hashedAvatar.exec(file);
+    if (!match || compactMap.get(match[1]) !== file || fingerprint(data) !== match[2])
+      throw Error('紧凑头像内容指纹不符 ' + relKey);
+  }
+  syncOutput(join(artOutRoot, relKey), data);
   syncedWebpCount++;
 }
 
@@ -216,7 +240,7 @@ for (const id of Object.keys(files)) {
 // Player presets can point directly at a portrait that has no chat-avatar alias.
 const previews = new Set(builtInAvatars.map(avatar => avatar.relFile));
 for (const key of Object.keys(avatarFilesMap)) {
-  if (key.startsWith('chat-avatars/compact/') || key.startsWith('dialogue/squares/')) previews.add(key);
+  if (key.startsWith(compactFolder) || key.startsWith('dialogue/squares/')) previews.add(key);
 }
 for (const key of previews) {
   syncAsset(key, join(CARD_DEV, avatarFilesMap[key] || 'src/frontend/panel/art/' + key));
@@ -266,7 +290,6 @@ export const BUILTIN_CANON_NAMES = new Set([
 ]);
 
 export const BUILTIN_AVATARS = ${JSON.stringify(builtInAvatars, null, 2)};
-export const BUILTIN_CGS = ${JSON.stringify(cgItems, null, 2)};
 export const BUILTIN_MAP_COVERS = [
   '/art/map/tengu-tower-night.webp',
   '/art/map/raizen-2-4-dusk.webp',
@@ -275,44 +298,70 @@ export const BUILTIN_MAP_COVERS = [
 ];
 `;
 
-writeFileSync(join(ROOT, 'site', 'shared', 'card-catalog.js'), catalogModuleCode, 'utf8');
+const generated = '// 由 tools/sync-from-card-dev.mjs 从主卡维护源码生成，请勿手改。\n';
+syncOutput(join(ROOT, 'site', 'shared', 'media-origins.js'),
+  generated + 'export const MEDIA_ORIGINS = Object.freeze(' + JSON.stringify(origins, null, 2) + ');\n');
+syncOutput(join(ROOT, 'site', 'shared', 'card-catalog.js'), catalogModuleCode);
+// Only the web catalogue and its server use the illustration list. Keep it out of the card entry graph.
+syncOutput(join(ROOT, 'site', 'shared', 'cg-catalog.js'), generated + `import { MEDIA_ORIGINS } from './media-origins.js';
+export const BUILTIN_CGS = ${JSON.stringify(cgItems, null, 2)}.map(row => ({...row, url: MEDIA_ORIGINS.cdn + row.url}));
+`);
 
 // 预设只同步一份允许公开的字段清单。编辑器的选项表不引入卡内脚本。
 const panelRoot = join(CARD_DEV, 'src', 'frontend', 'panel');
 const phoneConfig = join(panelRoot, 'core', 'phone-config.js');
 const galCatalog = join(panelRoot, 'data', 'gal-media-catalog.js');
-const generated = '// 由 tools/sync-from-card-dev.mjs 从主卡维护源码生成，请勿手改。\n';
+const phoneMedia = join(panelRoot, 'core', 'phone-media.js');
+if (existsSync(phoneMedia)) {
+  const source = readFileSync(phoneMedia,'utf8').replace(/\r\n/g,'\n');
+  const digest = /\/\/ DAL_IMAGE_DIGEST_BEGIN\n([\s\S]*?)\n\s*\/\/ DAL_IMAGE_DIGEST_END/.exec(source)?.[1];
+  if (!digest?.includes('function sha256Hex(')) throw new Error('未找到图片摘要算法');
+  syncOutput(join(ROOT,'site','shared','digest.js'),
+    generated + digest.replace(/^  /gm,'').replace('function sha256Hex(', 'export function sha256Hex(') + '\n');
+}
+const writeLock = join(CARD_DEV, 'src','updater','write-lock.mjs');
+if (existsSync(writeLock)) {
+  const source = readFileSync(writeLock,'utf8').replace(/\r\n/g,'\n');
+  if (!source.includes('export async function withCardWriteLock(')) throw new Error('未找到主卡写入锁');
+  syncOutput(join(ROOT,'site','shared','card-write-lock.js'),generated + source);
+}
+const panelMain = join(panelRoot,'main.js');
+if (existsSync(panelMain)) {
+  const source = readFileSync(panelMain,'utf8').replace(/\r\n/g,'\n');
+  const chain = /\/\/ DAL_BACK_CHAIN_BEGIN\n([\s\S]*?)\n\s*\/\/ DAL_BACK_CHAIN_END/.exec(source)?.[1];
+  if (!chain?.includes('function installBackHandler(')) throw new Error('未找到移动端返回键注册逻辑');
+  syncOutput(join(ROOT,'site','shared','back-chain.js'),
+    generated + chain.replace(/^  /gm,'').replace('function installBackHandler(', 'export function installBackHandler(') + '\n');
+}
 if (existsSync(phoneConfig)) {
   const source = readFileSync(phoneConfig, 'utf8').replace(/\r\n/g, '\n');
   const body = /\/\/ WORKSHOP_SHARE_PRESET_BEGIN\n([\s\S]*?)\n\s*\/\/ WORKSHOP_SHARE_PRESET_END/.exec(source)?.[1];
   if (!body?.includes('function sharePreset(preset)')) throw new Error('未找到小手机预设公开字段清单');
-  writeFileSync(join(ROOT, 'site', 'shared', 'phone-preset-share.js'),
-    generated + body.replace(/^  /gm, '').replace('function sharePreset(', 'export function sharePreset(') + '\n', 'utf8');
+  syncOutput(join(ROOT, 'site', 'shared', 'phone-preset-share.js'),
+    generated + body.replace(/^  /gm, '').replace('function sharePreset(', 'export function sharePreset(') + '\n');
 }
 if (existsSync(galCatalog)) {
   const gal = require(galCatalog);
   const places = gal.listLocations().map(({id, name}) => ({id, name}));
-  writeFileSync(join(ROOT, 'site', 'shared', 'gal-catalog.js'), generated +
+  syncOutput(join(ROOT, 'site', 'shared', 'gal-catalog.js'), generated +
     `export const GAL_AUDIO_SLOTS = ${JSON.stringify(gal.listAudioSlots(), null, 2)};\n` +
-    `export const GAL_LOCATIONS = ${JSON.stringify(places, null, 2)};\n`, 'utf8');
+    `export const GAL_LOCATIONS = ${JSON.stringify(places, null, 2)};\n`);
 }
 
 // 6. 从主卡构建器直接取拆分好的模块，不解析压缩后的 JS/CSS。
-const openingRawDir = join(ROOT, 'opening', 'base');
-mkdirSync(openingRawDir, { recursive: true });
 for (const file of openingFiles) {
-  const content = file === 'base.body.html' ? openingBase[file].replace(/[ \t]+$/gm, '') : openingBase[file];
-  writeFileSync(join(openingRawDir, file), content + '\n', 'utf8');
+  if (file === 'workshop-bridge.js') {
+    syncOutput(join(ROOT, 'opening', file), openingBase[file]);
+  } else {
+    const content = file === 'base.body.html' ? openingBase[file].replace(/[ \t]+$/gm, '') : openingBase[file];
+    syncOutput(join(ROOT, 'opening', 'base', file), content + '\n');
+  }
 }
 
-const prevMeta = existsSync(join(ROOT, 'tools', 'base-meta.json'))
-  ? JSON.parse(readFileSync(join(ROOT, 'tools', 'base-meta.json'), 'utf8'))
-  : {};
-writeFileSync(
+syncOutput(
   join(ROOT, 'tools', 'base-meta.json'),
   JSON.stringify(
     {
-      ...prevMeta,
       baseVersion: profile.character_version.trim(),
       worldName: profile.world_name.trim(),
       openingRegexId,
@@ -326,9 +375,26 @@ writeFileSync(
     null,
     2,
   ) + '\n',
-  'utf8',
 );
 
+// 最后才清理有同名继任图的可重建副本。手改图、孤立文件和其他目录都不碰。
+const compactDir = localFile(ROOT, join(artOutRoot, compactFolder));
+if (existsSync(compactDir)) {
+  const superseded = [];
+  for (const name of readdirSync(compactDir)) {
+    const match = hashedAvatar.exec(name);
+    const active = match && compactMap.get(match[1]);
+    if (!active || active === name) continue;
+    const path = localFile(ROOT, join(compactDir, name));
+    if (lstatSync(path).isFile() && fingerprint(readFileSync(path)) === match[2]) superseded.push(path);
+  }
+  for (const path of superseded) {
+    if (check) stale.push(relative(ROOT, path));
+    else unlinkSync(localFile(ROOT, path));
+  }
+}
+
+if (stale.length) throw new Error('主卡同步件不一致，请运行 node tools/sync-from-card-dev.mjs 后复核：\n' + stale.join('\n'));
 console.log(
-  `[sync-from-card-dev] 同步完成：内置精灵 ${builtinSpirits.length} 位，内置头像 ${builtInAvatars.length} 张，内置插画/相册 ${cgItems.length} 项，WebP 资源 ${syncedWebpCount} 张`,
+  `[sync-from-card-dev] ${check ? '校验通过' : '同步完成'}：内置精灵 ${builtinSpirits.length} 位，内置头像 ${builtInAvatars.length} 张，内置插画/相册 ${cgItems.length} 项，WebP 资源 ${syncedWebpCount} 张`,
 );

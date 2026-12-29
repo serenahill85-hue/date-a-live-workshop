@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseUpload } from '../server/formats.js';
 import {
-  normalizeSpirit, normalizeSave, partBrief, hashInput, INVERSE_FIELDS, INVERSE_TIERS, POWER_TIERS,
+  normalizeSpirit, normalizeSave, partBrief, workHashInput, INVERSE_FIELDS, INVERSE_TIERS, POWER_TIERS,
 } from '../shared/parts.js';
 import { buildAiPrompt, WORKSHOP_SCHEMA } from '../shared/ai-protocol.js';
 import { upsertLibrarySpirit, loadSpiritLibrary } from '../entry/src/spirits.js';
@@ -43,13 +43,13 @@ test('工作台旧值无需重写，E 至 S 仍属常态，反转只接受 SS �
   for (const k of [...Object.keys(INVERSE_FIELDS),'inversePowerTier','startForm']) assert.ok(!Object.hasOwn(legacy,k));
   const invalid = normalizeSpirit({...legacy,startForm:'unknown',powerTier:'SSS',inversePowerTier:'S'});
   assert.deepEqual(invalid,legacy);
-  assert.equal(hashInput('spirit',legacy),hashInput('spirit',invalid));
+  assert.equal(workHashInput('spirit',legacy),workHashInput('spirit',invalid));
   assert.equal(POWER_TIERS.includes('SSS'),false);
   assert.deepEqual(INVERSE_TIERS,['','SS','SSS']);
   const latent = normalizeSpirit({...profile,startForm:'normal'});
   assert.equal(latent.demon,shadow.demon);
   assert.equal(latent.startForm,undefined);
-  assert.notEqual(hashInput('spirit',latent), hashInput('spirit',normalizeSpirit(profile)));
+  assert.notEqual(workHashInput('spirit',latent), workHashInput('spirit',normalizeSpirit(profile)));
 });
 
 test('开局存档保留玩家和三名 NPC 的独立设定，禁止反转字段中的模板指令', () => {
@@ -96,4 +96,23 @@ test('工坊 AI 生成协议公开可选字段并声明常态默认值',()=>{
     assert.ok(prompt.includes(k));
   }
   assert.match(prompt,/默认为 "normal"/);
+});
+
+test('动态席位开局模板完整往返，第四位以后的敏感字段和重复 ID 仍受检查',()=>{
+  const draft={gender:'女',world:'shido-in',playerKind:'existing',openingSpirit:'oc-13',
+    customSpirits:Array.from({length:7},(_,i)=>({...profile,id:'oc-'+(i*2+1),name:'朝雾'+i}))};
+  const save=normalizeSave({name:'远行',draft});
+  const reloaded=upload({format:'约战开局存档',saves:[save]}).saves[0].draft;
+  assert.deepEqual(reloaded.customSpirits.map(p=>p.id),draft.customSpirits.map(p=>p.id));
+  assert.equal(reloaded.openingSpirit,'oc-13');
+  reloaded.customSpirits.forEach(check);
+  const duplicate=structuredClone(draft);duplicate.customSpirits[6].id='oc-1';
+  assert.throws(()=>normalizeSave({draft:duplicate}),/标识重复/);
+  const malformed=structuredClone(draft);malformed.customSpirits[6].demon='{{bad}}';
+  assert.throws(()=>normalizeSave({draft:malformed}),/模板/);
+  const missing=structuredClone(draft);delete missing.customSpirits[4].id;
+  const preserved=normalizeSave({draft:missing}).draft;
+  assert.equal(new Set(preserved.customSpirits.map(x=>x.id)).size,7);
+  assert.equal(preserved.customSpirits[2].id,'oc-5');
+  assert.equal(preserved.customSpirits[6].id,'oc-13');
 });

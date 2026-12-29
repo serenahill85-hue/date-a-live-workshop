@@ -12,7 +12,7 @@ async function loadBridge(t, origin = tavernOrigin) {
   };
   const frame = {
     parent,
-    addEventListener(type, listener) { if (type === 'message') onMessage = listener; },
+    addEventListener(type, listener) { if (type === 'message') onMessage = listener; else if(type==='keydown') this.keydown = listener; },
   };
   // Each import captures a fresh embed URL and its own request table.
   const previousWindow = globalThis.window;
@@ -116,4 +116,61 @@ test('返回只认父窗口及其来源匹配的直属脚本，原生壳的空�
   assert.equal(closed, 2);
   native.emit(native.parent, 'null', message);
   assert.equal(closed, 3);
+});
+
+test('P21 只暂停同来源同请求的计时，确认结束后继续用剩余时长', async t => {
+  const { callHost, parent, emit, requests } = await loadBridge(t);
+  const timers = new Map();
+  let now = 0, serial = 0;
+  t.mock.method(Date, 'now', ()=>now);
+  t.mock.method(globalThis,'setTimeout',(fn, ms) => {
+    timers.set(++serial,{fn,ms});
+    return serial;
+  });
+  t.mock.method(globalThis,'clearTimeout', id => timers.delete(id));
+  const action = callHost('migrateWorks',{},5000);
+  const [req] = requests;
+  const signal = {ns:'dal-workshop',dir:'confirm',id:req.message.id,waiting:true};
+  const delays = () => [...timers.values()].map(x=>x.ms).sort((a,b)=>a-b);
+  now = 1250;
+  emit(parent,'https://example.invalid',signal);
+  emit(parent,tavernOrigin,{...signal,id:'other'});
+  assert.deepEqual(delays(),[5000]);
+  emit(parent,tavernOrigin,signal);
+  assert.deepEqual(delays(),[]);
+  assert.equal(req.message.pauseForConfirmation,true);
+  now += 120000;
+  emit(parent,tavernOrigin,signal);
+  emit(parent,tavernOrigin,{...signal,waiting:false});
+  assert.deepEqual(delays(),[3750]);
+  emit(parent,tavernOrigin,response(req,'已取消'));
+  assert.equal(await action,'已取消');
+  assert.deepEqual(delays(),[]);
+});
+
+test('P21 独立回信端口在确认等待期间收到取消也立即结束', async t => {
+  const {callHost,requests} = await loadBridge(t);
+  const action = callHost('uninstallWork',{},1000);
+  const [req] = requests;
+  const port = req.ports[0];
+  port.postMessage({ns:'dal-workshop',dir:'confirm',id:req.message.id,waiting:true});
+  port.postMessage(response(req,{cancelled:true}));
+  assert.deepEqual(await action,{cancelled:true});
+  assert.equal(req.message.pauseForConfirmation,true);
+});
+
+test('工坊嵌入页只响应单独的 Esc，带修饰键时不请求关闭',async t=>{
+  const original={document:globalThis.document,MutationObserver:globalThis.MutationObserver};
+  globalThis.document={getElementById:()=>null};
+  globalThis.MutationObserver=class {};
+  t.after(()=>Object.assign(globalThis,original));
+  const {frame,requests}=await loadBridge(t);
+  for (const mod of ['altKey','ctrlKey','metaKey']) {
+    frame.keydown({key:'Escape',[mod]:true,preventDefault(){assert.fail(mod);}});
+  }
+  assert.equal(requests.length,0);
+  frame.keydown({key:'Escape',preventDefault(){}});
+  assert.equal(requests[0].message.action,'close');
+  requests[0].ports[0].postMessage(response(requests[0],true));
+  await once(requests[0].ports[0],'close');
 });

@@ -2,7 +2,7 @@
 import { buildSyncPlan, planForBundle, executeImportPlan, executeUninstallWork, setWorkPaused } from './core.js';
 import { exportWork } from './bundle.js';
 import { extractFromCard, preparePublishDraft } from './extract.js';
-import { applyOfficialOta, checkOfficialOta, classifyOtaEntryChanges, fetchOfficialOtaDelta, getOtaStatus, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
+import { clearRecord, managementInfo, migrateWorks } from './management.js';
 import { inspectCardMismatch, loadCurrentLedger } from './store.js';
 
 async function confirmImport(overlay, plan) {
@@ -23,23 +23,20 @@ export async function importBundle(host, overlay, bundle, ords, trial = false) {
   return executeImportPlan(host, plan);
 }
 
-export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft, resumedOta, setUpdates }) {
-  let otaBusy = false, writing = false;
+export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft, setUpdates }) {
+  let writing = false;
   const normalizedSiteOrigin = new URL(siteOrigin).origin;
 
-  async function handleAction(action, payload = {}) {
+  async function handleAction(action, payload = {}, dialogs = overlay) {
     overlay.markConnected?.();
     if (action === 'status') {
-      if (payload.otaProbe && otaBusy) return { otaBusy: true };
       const ledger = await loadCurrentLedger(host);
-      const cardMismatch = await inspectCardMismatch(host, ledger);
-      const effectiveVer = resolveEffectiveCardVersion(host, ledger);
-      const ota = await getOtaStatus(host, ledger);
+      const management = payload.management ? await managementInfo(host,ledger) : null;
+      const cardMismatch = payload.management ? await inspectCardMismatch(host,ledger) : false;
       return {
         version: 1,
-        capabilities: { local: true, extract: true, selectiveOta: true },
-        cardVer: effectiveVer,
-        baseCardVer: host.currentCardVersion(),
+        capabilities: { local:true, extract:true, migration:true },
+        cardVer:host.currentCardVersion(),
         cardMismatch,
         delegateOpen: host.isTauri,
         installed: Object.fromEntries(Object.entries(ledger.installed || {}).map(([id, item]) => [id, {
@@ -47,19 +44,14 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
           paused:Boolean(item.paused), local:Boolean(item.local), count:item.records?.length || 0,
         }])),
         bookName: ledger.bookName,
-        otaBusy,
-        resumedOta: resumedOta?.bookName === ledger.bookName ? resumedOta : null,
-        ota,
+        management,
       };
     }
 
-    if (action === 'checkOta') {
-      const status = await checkOfficialOta(host, normalizedSiteOrigin, payload.preview === true);
-      setUpdates?.(status.hasUpdate, 'official');
-      return status;
-    }
+    if (action === 'migrateWorks') return migrateWorks(host,dialogs,payload.bookName,payload.source,normalizedSiteOrigin);
+    if (action === 'clearRecord') return clearRecord(host,dialogs,payload.bookName,String(payload.workId || ''));
     if (action === 'updatesAvailable') {
-      setUpdates?.(payload.available, 'works');
+      setUpdates?.(payload.available);
       return { ok: true };
     }
     if (action === 'dialogState') {
@@ -69,73 +61,6 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     if (action === 'close') {
       overlay.back?.();
       return { ok: true };
-    }
-
-    if ((action === 'applyOtaUpdate' || action === 'rollbackOtaUpdate') && payload.bookName &&
-        payload.bookName !== (await host.getCharBookNames()).primary) {
-      throw new Error('主书已切换，请重新检查更新。');
-    }
-    if (action === 'applyOtaUpdate') {
-      const preserveUserEdits = payload?.preserveUserEdits !== false;
-      const { delta, hashes, bookName } = await fetchOfficialOtaDelta(host, normalizedSiteOrigin);
-      const ledger = await loadCurrentLedger(host);
-      const positionNames = new Set();
-      const { cleanEntries, userModifiedEntries, positionConflicts } = classifyOtaEntryChanges(delta, hashes, ledger, positionNames);
-      const touched = [...new Set([...userModifiedEntries, ...positionNames])];
-      const selected = Array.isArray(payload.overwriteNames)
-        ? touched.filter(name => payload.overwriteNames.includes(name)) : null;
-      const overwriteNames = selected ?? (preserveUserEdits ? [] : touched);
-      const dc = delta?.deltaCounts || {};
-      const lines = [
-        `目标版本：${delta.original.label}（卡内版本 ${delta.original.cardVersion}）`,
-      ];
-      if (delta.original.note) lines.push(`更新说明：${delta.original.note}`);
-      const partsDesc = [];
-      const effectiveEntryCount = new Set([...cleanEntries, ...overwriteNames]).size;
-      if (effectiveEntryCount) partsDesc.push(`世界书 ${effectiveEntryCount} 条`);
-      if (dc.regexes) partsDesc.push(`局部正则 ${dc.regexes} 条`);
-      if (dc.scripts) partsDesc.push(`核心脚本 ${dc.scripts} 条`);
-      if (dc.cgs) partsDesc.push(`内置云端插画目录 ${dc.cgs} 项`);
-      lines.push(partsDesc.length ? `本次落盘变更：${partsDesc.join(' · ')}` : '组件哈希已一致，仅同步最新版本号与插画目录');
-      if (positionConflicts.length) lines.push('位置变更：' + positionConflicts.slice(0, 3).join('、') + (positionConflicts.length > 3 ? ' 等' : ''));
-      if (overwriteNames.length) {
-        lines.push('采用官方版本 ' + overwriteNames.length + ' 条，手改版会另存为停用的「[手改留档]」。' +
-          overwriteNames.slice(0, 3).join('、') + (overwriteNames.length > 3 ? ' 等' : ''));
-      }
-      if (touched.length > overwriteNames.length) {
-        lines.push('保留本地手改 ' + (touched.length - overwriteNames.length) + ' 条，官方新版另存至工坊备份书。未手改的顺序和深度仍可同步。');
-      }
-      const obsolete = (delta.retired || []).filter(e => Object.hasOwn(hashes.entries || {}, e.name));
-      if (obsolete.length) lines.push('另有 ' + obsolete.length + ' 份已拆分或退役的旧档将移入可回退备份，手改正文另行留档。');
-      lines.push('严格保护 [本局] 5 槽与聊天变量，保留当前章节开关及已装工坊扩展，并自动建立可回退快照。');
-
-      const ok = await overlay.confirmArmed({
-        title: `确认热更主卡至 ${delta.original.label}`,
-        summaryLines: lines,
-        actionLabel: overwriteNames.length ? '确认所选并热更' : '立即落盘热更',
-      });
-      if (!ok) return { cancelled: true };
-      const result = await applyOfficialOta(host, delta, { preserveUserEdits, overwriteNames, bookName, siteOrigin: normalizedSiteOrigin });
-      setUpdates?.(result.updaterOnly, 'official');
-      return result;
-    }
-
-    if (action === 'rollbackOtaUpdate') {
-      const ledger = await loadCurrentLedger(host);
-      const ota = await getOtaStatus(host, ledger);
-      if (!ota?.canRollback) throw new Error(ota?.backupWarning || '当前没有可回退的主卡热更记录');
-      const targetPrevVer = ota.prevVersion || host.currentCardVersion();
-      const targetAppliedLabel = ledger?.ota?.appliedLabel || ledger?.ota?.appliedVersion || '未完成的热更改动';
-      const ok = await overlay.confirmArmed({
-        title: `回退主卡热更（还原至 v${targetPrevVer}）`,
-        summaryLines: [
-          `将撤销 ${targetAppliedLabel} 的官方热更改动，恢复热更前的世界书、正则与脚本。`,
-          '你的聊天记录、本局 5 槽与已装第三方工坊作品不受影响。',
-        ],
-        actionLabel: '确认回退',
-      });
-      if (!ok) return { cancelled: true };
-      return rollbackOfficialOta(host, ledger.bookName);
     }
 
     if (action === 'takePublishDraft') {
@@ -166,14 +91,22 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     if (action === 'exportWork') return exportWork(host, String(payload.workId || ''));
     if (action === 'setPaused') return setWorkPaused(host, String(payload.workId || ''), Boolean(payload.paused));
     if (action === 'trialWork' || action === 'importBundle') {
-      return importBundle(host, overlay, payload.bundle, payload.selectedOrds, action === 'trialWork');
+      return importBundle(host, dialogs, payload.bundle, payload.selectedOrds, action === 'trialWork');
     }
     if (action === 'importWork') {
       const workId = String(payload?.workId || '').trim();
       if (!workId) throw new Error('缺少作品 ID');
+      const bookName = (await host.getCharBookNames()).primary;
       const bundle = await host.fetchJson(normalizedSiteOrigin + '/api/works/' + encodeURIComponent(workId) + '/bundle');
       if (String(bundle.work?.id) !== workId) throw new Error('当前作品已变化，请返回详情页重新选择。');
-      return importBundle(host, overlay, bundle, payload.selectedOrds);
+      const ledger = await loadCurrentLedger(host);
+      if (ledger.bookName !== (bookName || '')) throw new Error('主书已切换，请重新确认作品。');
+      // 已导入页的单件更新不带勾选。详情页显式传入的选择始终优先。
+      if (payload.selectedOrds == null && Object.hasOwn(ledger.installed, workId)) {
+        const selected = buildSyncPlan(host, bundle, ledger.installed[workId]);
+        return importBundle(host, dialogs, {...bundle, parts:selected.parts});
+      }
+      return importBundle(host, dialogs, bundle, payload.selectedOrds);
     }
 
     if (action === 'importBatch') {
@@ -181,7 +114,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const requested = Array.isArray(payload?.workIds) ? payload.workIds.map(String) : [];
       const workIds = [...new Set(requested)].filter(id => Object.hasOwn(ledger.installed, id) && !ledger.installed[id].paused && !ledger.installed[id].local).slice(0, 50);
       if (!workIds.length) return { ok: true, count: 0 };
-      const ok = await overlay.confirmArmed({
+      const ok = await dialogs.confirmArmed({
         title: '批量补齐 / 更新已导入作品',
         summaryLines: [`将依次重新同步 ${workIds.length} 件已记录的工坊作品至当前角色卡。`],
         actionLabel: '开始同步',
@@ -196,7 +129,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
         }
         if (!Object.hasOwn(current.installed, wid)) continue;
         const selected = buildSyncPlan(host, bundle, current.installed[wid]);
-        if ((await importBundle(host, overlay, {...bundle,parts:selected.parts})).cancelled) continue;
+        if ((await importBundle(host, dialogs, {...bundle,parts:selected.parts})).cancelled) continue;
         done++;
       }
       return { ok: true, count: done };
@@ -207,7 +140,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       const ledger = await loadCurrentLedger(host);
       const inst = ledger.installed?.[workId];
       if (!inst) return { ok: true };
-      const ok = await overlay.confirmArmed({
+      const ok = await dialogs.confirmArmed({
         title: `卸载「${inst.title || workId}」`,
         summaryLines: [
           `将移除该作品导入的 ${inst.records?.length || 0} 个部件并还原被替换的原卡内容。`,
@@ -216,6 +149,9 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
         actionLabel: '确认卸载',
       });
       if (!ok) return { cancelled: true };
+      if (((await host.getCharBookNames()).primary || '') !== ledger.bookName) {
+        throw new Error('主书已切换，请重新确认要卸载的作品。');
+      }
       return executeUninstallWork(host, workId);
     }
 
@@ -235,25 +171,27 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       if (port) port.postMessage(response);
       else e.source.postMessage(response, normalizedSiteOrigin);
     };
-    const writesOta = msg.action === 'applyOtaUpdate' || msg.action === 'rollbackOtaUpdate';
-    const writes = writesOta || ['importWork','importBatch','trialWork','importBundle','uninstallWork','setPaused'].includes(msg.action);
+    const writes = ['importWork','importBatch','trialWork','importBundle','uninstallWork','setPaused','migrateWorks','clearRecord'].includes(msg.action);
     if (writes && writing) {
       reply({ ok: false, error: '正在处理上次写入，请稍候。' });
       port?.close();
       return;
     }
     if (writes) writing = true;
-    if (writesOta) {
-      otaBusy = true;
-      resumedOta = null;
-    }
     try {
-      const result = await handleAction(msg.action, msg.payload || {});
+      // 仅向支持进度通知的本次请求报告弹窗，旧版网页依旧只收到最终结果。
+      const dialogs = msg.pauseForConfirmation === true ? {
+        async confirmArmed(options) {
+          reply({dir:'confirm', waiting:true});
+          try { return await overlay.confirmArmed(options); }
+          finally { reply({dir:'confirm', waiting:false}); }
+        },
+      } : overlay;
+      const result = await handleAction(msg.action, msg.payload || {}, dialogs);
       reply({ ok: true, result });
     } catch (err) {
       reply({ ok: false, error: err?.message || '执行失败' });
     } finally {
-      if (writesOta) otaBusy = false;
       if (writes) writing = false;
       port?.close();
     }

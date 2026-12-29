@@ -1,4 +1,4 @@
-// 零侵入图片与插画双写兼容桥（ADR 0003）：
+// 所有素材写入酒馆磁盘，只有头像另存浏览器副本。
 // 1) 酒馆服务器文件层：/user/images/dal-workshop/<hash>.webp（换设备/清浏览器缓存不丢图）
 // 2) 小手机 IndexedDB 层：严格对齐原卡 DALPhoneMedia 无 keyPath 外部键格式（put(blob, 'avatar:<hash>')），工坊头像另供选择，不占玩家手裁收藏
 // 3) 运行时钩子层：未安装默认头像替换或工坊 CG 时绝对零触碰原卡全局变量；安装后安全包装 __DAL_ART_URL__ 与 __DAL_CG_CATALOG_OVERRIDE__
@@ -6,11 +6,12 @@
 import { isAudioFile, MAX_AUDIO_BYTES } from '../../shared/audio.js';
 import { sha256Hex } from '../../shared/digest.js';
 import { avatarKey, partImageHashes } from '../../shared/parts.js';
+import { MEDIA_ORIGINS } from '../../shared/media-origins.js';
 import { BUILTIN_AVATARS } from '../../shared/card-catalog.js';
 
 const IDB_NAME = 'dal-phone-media-v1';
 const IDB_STORE = 'images';
-const PANEL_CDN_PREFIX = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/';
+const PANEL_CDN_PREFIX = MEDIA_ORIGINS.cdn + 'panel/';
 
 const fileHash = /^[a-f0-9]{64}$/;
 export function imageUrl(hash) {
@@ -76,14 +77,6 @@ export async function putPhoneIdbAvatar(win, hash, blob) {
 export async function hasPhoneIdbAvatar(win, hash) {
   return !!(await cachedImage(win, hash))?.size;
 }
-export async function persistPhoneImage(host, blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  if (!validWebp(bytes)) throw new Error('请使用不超过 3 MB 的 WebP 图片。');
-  const hash = await digest(bytes);
-  const url = await persistDualImage(host, hash, encode(bytes));
-  return { hash, url };
-}
-
 // 只校验本次勾选的依赖。先核对文件与哈希再写入，不能让手改的 JSON 冲掉已有缓存。
 async function readMedia(host, hash, ext) {
   if (!ext) {
@@ -112,12 +105,24 @@ export async function collectMedia(host, parts, supplied = {}) {
   return { images, audio };
 }
 
-/** 图片写入酒馆本地磁盘和小手机缓存，角色归属由工坊台账保存。 */
-export async function persistDualImage(host, hash, base64Data) {
-  const diskPath = await host.uploadUserImage(hash, base64Data);
-  const blob = new Blob([decode(base64Data)], { type: 'image/webp' });
-  await putPhoneIdbAvatar(host.win, hash, blob);
-  return diskPath;
+// 角色和开局也可直接引用 avatar:<hash>，没有独立头像部件。
+export function avatarHashes(parts) {
+  return [...new Set(parts.flatMap(({kind,data}) =>
+    ['avatar','spirit','save'].includes(kind) ? partImageHashes(kind,data) : []))];
+}
+
+export async function persistImages(host, parts, images) {
+  const avatars = new Set(avatarHashes(parts));
+  const paths = {};
+  for (const {kind,data} of parts) for (const hash of partImageHashes(kind,data)) {
+    if (Object.hasOwn(paths,hash) || !images?.[hash]) continue;
+    paths[hash] = await host.uploadUserImage(hash, images[hash]);
+    if (avatars.has(hash)) {
+      const blob = new Blob([decode(images[hash])], {type:'image/webp'});
+      await putPhoneIdbAvatar(host.win, hash, blob);
+    }
+  }
+  return paths;
 }
 
 /** 跨设备自愈：当玩家换了浏览器或清缓存时，自动从酒馆 /user/images/dal-workshop/ 回填 IndexedDB */
@@ -140,7 +145,7 @@ export async function hydrateMissingPhoneBlobs(host, hashes = []) {
 function normalizePanelRelPath(urlOrRel) {
   const raw = String(urlOrRel || '');
   if (raw.startsWith(PANEL_CDN_PREFIX)) return raw.slice(PANEL_CDN_PREFIX.length);
-  return raw.replace(/^\/+/, '');
+  return raw.replace(/^\/+/, '').replace(/^panel\//, '');
 }
 
 /**
@@ -177,7 +182,6 @@ export function applyRuntimeMediaHooks(host, ledger) {
   win.__DAL_WORKSHOP_THEMES__ = themes;
   const replacedDefaults = ledger?.avatars?.replacedDefaults || {};
   const workshopCgs = Array.isArray(ledger?.cgs) ? ledger.cgs : [];
-  const otaCgs = Array.isArray(ledger?.ota?.cgs) ? ledger.ota.cgs.filter(c => c?.id && (c?.url || c?.previewUrl)) : [];
 
   // 暴露候选工坊头像列表供开场页和小手机选取（轻量纯数组）
   win.__DAL_WORKSHOP_AVATARS__ = Array.isArray(ledger?.avatars?.extras) ? [...ledger.avatars.extras] : [];
@@ -213,9 +217,9 @@ export function applyRuntimeMediaHooks(host, ledger) {
     win.__DAL_ART_URL__ = wrapper;
   }
 
-  // 2. 正文插画与朋友圈相册目录钩子（支持官方 OTA 新增云端 CG 热注入 + 第三方工坊 CG 叠加）
+  // 2. 只叠加工坊作品，不接管面板的官方目录。
   const syncCgCatalog = () => {
-    if (workshopCgs.length === 0 && otaCgs.length === 0) {
+    if (!workshopCgs.length) {
       if (win.__DAL_CG_CATALOG_OVERRIDE__?._dalWsOverride) {
         delete win.__DAL_CG_CATALOG_OVERRIDE__;
       }
@@ -226,15 +230,6 @@ export function applyRuntimeMediaHooks(host, ledger) {
     if (!nativeAssets) return; // 等待面板发布基础目录，不能先用扩展数组覆盖原卡。
 
     const mergedMap = new Map(nativeAssets.map(a => [a.id, { ...a }]));
-    for (const ocg of otaCgs) {
-      const prev = mergedMap.get(ocg.id) || {};
-      mergedMap.set(ocg.id, {
-        ...prev,
-        ...ocg,
-        url: ocg.url || prev.url,
-        previewUrl: ocg.previewUrl || ocg.url || prev.previewUrl || prev.url,
-      });
-    }
     for (const cg of workshopCgs) {
       const url = cg.diskPath || `/user/images/dal-workshop/${cg.image}.webp`;
       mergedMap.set(cg.id, {
@@ -261,7 +256,7 @@ export function applyRuntimeMediaHooks(host, ledger) {
     win.__DAL_CG_CATALOG_OVERRIDE__ = overrideArr;
   };
 
-  if (relFileOverride.size || workshopCgs.length || otaCgs.length) {
+  if (relFileOverride.size || workshopCgs.length) {
     win.__DAL_WS_MEDIA_READY__ = () => applyRuntimeMediaHooks(host, ledger);
   } else {
     delete win.__DAL_WS_MEDIA_READY__;

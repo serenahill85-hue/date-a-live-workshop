@@ -1,6 +1,7 @@
-// 发布台本机解析与服务器对照共用。保留真实入口脚本只供官方原版登记读取。
-import { ENTRY_SCRIPT_ID, ENTRY_SCRIPT_NAME, PROTECTED_OPENING_ENTRY_NAMES, PROTECTED_OPENING_UIDS } from './card-catalog.js';
+// 发布台本机解析与服务器对照共用。
+import { PROTECTED_OPENING_ENTRY_NAMES, PROTECTED_OPENING_UIDS } from './card-catalog.js';
 import {
+  protectedScript,
   PartError,
   INVERSE_FIELDS,
   KINDS,
@@ -132,7 +133,7 @@ function flattenScripts(list) {
   for (const item of Array.isArray(list) ? list : []) {
     if (!isObj(item)) continue;
     if (item.type === 'folder') out.push(...flattenScripts(item.scripts));
-    else out.push(normalizeScript(item));
+    else if (!protectedScript(item.id,item.name)) out.push(normalizeScript(item));
   }
   return out;
 }
@@ -146,21 +147,16 @@ function cardScripts(ext) {
   return flattenScripts(list);
 }
 
-export function allCardScripts(card) {
-  const d = isObj(card?.data) ? card.data : card;
-  return cardScripts(d?.extensions);
-}
-
 export function partsFromCard(card) {
   const d = isObj(card.data) ? card.data : card;
   const book = isObj(d.character_book) && Array.isArray(d.character_book.entries) ? d.character_book.entries : [];
   return {
     name: oneLine(d.name, 200),
     entries: book
-      .filter(e => !PROTECTED_OPENING_ENTRY_NAMES.has(String(e?.comment ?? '').trim()))
+      .filter(canExtract)
       .map(entryFromCardBook),
     regexes: (Array.isArray(d.extensions?.regex_scripts) ? d.extensions.regex_scripts : []).map(regexFromTavern),
-    scripts: cardScripts(d.extensions).filter(s => s.id !== ENTRY_SCRIPT_ID && s.name !== ENTRY_SCRIPT_NAME),
+    scripts: cardScripts(d.extensions),
   };
 }
 
@@ -194,8 +190,11 @@ const looksLikeRawEntry = o =>
   typeof o.content === 'string' &&
   ('key' in o || 'comment' in o || 'uid' in o || 'keys' in o || 'constant' in o || 'selective' in o || 'insertion_order' in o);
 const looksLikeWorkshopBundle = o => isObj(o) && Array.isArray(o.parts) && o.parts.some(p => isObj(p) && 'kind' in p && 'data' in p);
-const canExtract = e => isObj(e) && !PROTECTED_OPENING_UIDS.has(Number(e.uid ?? e.id)) &&
-  !/^\[本局\]/.test(String(e.comment ?? e.name ?? '').trim());
+export function canExtract(e) {
+  if (!isObj(e) || PROTECTED_OPENING_UIDS.has(Number(e.uid ?? e.id))) return false;
+  const name = String(e.comment ?? e.name ?? '').trim();
+  return !PROTECTED_OPENING_ENTRY_NAMES.has(name) && !/^\[本局\]/.test(name);
+}
 
 function convertAnyEntry(e) {
   if (looksLikeHelperEntry(e)) return normalizeEntry(e);
@@ -256,11 +255,6 @@ export function parseJsonUpload(json, filename = '') {
     if (Array.isArray(json.cgs)) out.cgs = json.cgs.map((c, i) => normalizeCg(c, i));
   } else if (looksLikeCard(json)) {
     out.type = 'card';
-    const card = isObj(json.data) ? json.data : json;
-    if (Array.isArray(card.character_book?.entries)) {
-      const d = { ...card, character_book: { ...card.character_book, entries: card.character_book.entries.filter(canExtract) } };
-      json = isObj(json.data) ? { ...json, data: d } : d;
-    }
     Object.assign(out, partsFromCard(json));
   } else if (looksLikeWorkshopBundle(json)) {
     out.type = 'bundle';
@@ -278,7 +272,7 @@ export function parseJsonUpload(json, filename = '') {
       else if (p.kind === 'regex') out.regexes.push(normalizeRegex(p.data));
       else if (p.kind === 'script') {
         const sc = normalizeScript(p.data);
-        if (sc.id !== ENTRY_SCRIPT_ID && sc.name !== ENTRY_SCRIPT_NAME) out.scripts.push(sc);
+        if (!protectedScript(sc.id,sc.name)) out.scripts.push(sc);
       }
       else if (KINDS.includes(p.kind)) out.extras.push({ kind: p.kind, data: normalizePart(p.kind, p.data) });
     }
@@ -311,9 +305,7 @@ export function parseJsonUpload(json, filename = '') {
     out.regexes = list.map(o => (looksLikeTavernRegex(o) ? regexFromTavern(o) : normalizeRegex(o)));
   } else if (looksLikeScript(json) || (Array.isArray(json) && json.length && json.every(looksLikeScript))) {
     out.type = 'script';
-    out.scripts = flattenScripts(Array.isArray(json) ? json : [json]).filter(
-      s => s.id !== ENTRY_SCRIPT_ID && s.name !== ENTRY_SCRIPT_NAME,
-    );
+    out.scripts = flattenScripts(Array.isArray(json) ? json : [json]);
   } else {
     throw new PartError('无法识别该文件。请使用工坊作品包、手机预设、角色卡或酒馆导出的部件。');
   }

@@ -53,6 +53,41 @@ export function createEventBinder(api) {
   };
 }
 
+// 助手 4.13.1 的 from_tavern_regex 会把 substituteRegex 固定成 0。
+// 仅映射被改动的公开字段，未改行连同宿主自有字段和 placement 顺序一起保留。
+function mergeNativeRegexes(native, before, next) {
+  const key = row => row.id ? 'id:' + row.id : 'name:' + row.script_name;
+  const previous = new Map();
+  if (native.length !== before.length) throw new Error('角色正则列表已变化，请刷新后重试。');
+  before.forEach((row,i) => {
+    if (native[i].id !== row.id) throw new Error('角色正则顺序已变化，请刷新后重试。');
+    const id = key(row);
+    if (!previous.has(id)) previous.set(id, []);
+    previous.get(id).push({row, raw:native[i]});
+  });
+  const fields = {
+    script_name:'scriptName', find_regex:'findRegex', replace_string:'replaceString',
+    trim_strings:'trimStrings', run_on_edit:'runOnEdit', min_depth:'minDepth', max_depth:'maxDepth',
+  };
+  return next.map(row => {
+    const prev = previous.get(key(row))?.shift();
+    const result = prev ? {...prev.raw} : {id:row.id, substituteRegex:0};
+    const changed = k => !prev || (row[k] !== prev.row[k] &&
+      (typeof row[k] !== 'object' || stableStringify(row[k]) !== stableStringify(prev.row[k])));
+    for (const [field, target] of Object.entries(fields)) if (changed(field)) result[target] = row[field];
+    if (changed('enabled')) result.disabled = row.enabled === false;
+    if (changed('source')) {
+      const placement = {user_input:1, ai_output:2, slash_command:3, world_info:5, reasoning:6};
+      result.placement = Object.keys(placement).filter(k => row.source?.[k]).map(k => placement[k]);
+    }
+    if (changed('destination')) {
+      result.markdownOnly = !!row.destination?.display;
+      result.promptOnly = !!row.destination?.prompt;
+    }
+    return result;
+  });
+}
+
 export function createStHost(scriptOrHostWin = globalThis) {
   const scriptWin = scriptOrHostWin || globalThis;
   const win = resolveHostWindow(scriptWin);
@@ -65,6 +100,16 @@ export function createStHost(scriptOrHostWin = globalThis) {
       return null;
     }
   };
+
+  const owner = getCtx();
+  const ownerAvatar = owner?.characters?.[owner.characterId]?.avatar;
+  function writableContext() {
+    const ctx = getCtx();
+    if (ctx?.groupId != null || (ownerAvatar && ctx?.characters?.[ctx.characterId]?.avatar !== ownerAvatar)) {
+      throw new Error('当前角色已变化或已进入群聊，请回到原角色卡重试。');
+    }
+    return ctx;
+  }
 
   const saveSettingsNow = async () => {
     for (const getter of [() => scriptWin?.builtin, () => win?.TavernHelper?.builtin]) {
@@ -94,6 +139,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
     if (typeof ctx?.loadWorldInfo !== 'function' || typeof ctx?.saveWorldInfo !== 'function') return;
     const data = await ctx.loadWorldInfo(bookName);
     if (!data?.entries) throw new Error('无法读取「' + bookName + '」的待保存内容。');
+    writableContext();
     const result = await ctx.saveWorldInfo(bookName, data, true);
     if (result === false || result?.ok === false) throw new Error('保存世界书「' + bookName + '」失败。');
     // ST 1.19 puts new contents in cache even when the server refuses the POST.
@@ -196,7 +242,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
   }
 
   async function writeGlobalVar(key, value) {
-    // 酒馆助手的 insertOrAssignVariables 会深合并，留下回退已删除的 ota 等字段。
+    // 酒馆助手的 insertOrAssignVariables 会深合并，留下已经移除的作品。
     // 只替换本次工坊变量的完整值，其余全局变量仍由酒馆保管。
     const updateVars = api('updateVariablesWith');
     if (updateVars) {
@@ -231,13 +277,18 @@ export function createStHost(scriptOrHostWin = globalThis) {
 
   // A card can be bound before ST refreshes world_names. A missing name
   // must never authorize a write during a probe, a preview or a rollback.
-  async function ensureWorldbook(bookName, { create = false } = {}) {
+  async function ensureWorldbook(bookName, { create = false, allowMissing = false } = {}) {
     const getNames = api('getWorldbookNames');
     const createBook = api('createWorldbook');
     const getBook = api('getWorldbook');
     if (!getBook) throw new Error('未检测到酒馆助手（TavernHelper）世界书接口');
     const names = await getNames?.();
     if (Array.isArray(names) && !names.includes(bookName)) {
+      if (allowMissing) {
+        const disk = await readNativeBook(bookName);
+        if (!disk || !Object.keys(disk.entries).length) return [];
+        throw new Error('备份书仍在刷新，请稍后重试。');
+      }
       if (!create || !createBook || bookName === (await getCharBookNames()).primary) {
         throw new Error('世界书列表尚未就绪或未找到指定书，请确认主世界书已导入后重试。');
       }
@@ -249,6 +300,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
         if (!(await getNames()).includes(bookName)) throw new Error('已有同名世界书，酒馆列表仍在刷新，请稍后重试。');
         return ensureWorldbook(bookName);
       }
+      writableContext();
       const created = await createBook(bookName, []);
       if (created === false) throw new Error('世界书列表已变化，请刷新后重试。');
       await flushWorldbookToDisk(bookName);
@@ -276,6 +328,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
   }
 
   async function saveWorldbook(bookName, entries) {
+    writableContext();
     const replaceBook = api('replaceWorldbook');
     const updateBook = api('updateWorldbookWith');
     if (replaceBook) {
@@ -294,6 +347,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
     const cur = await getCharBookNames();
     if (!cur.additional.includes(bookName)) {
       cur.additional.push(bookName);
+      writableContext();
       await rebind('current', cur);
       await saveSettingsNow();
     }
@@ -305,6 +359,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
     const cur = await getCharBookNames();
     if (cur.additional.includes(bookName)) {
       cur.additional = cur.additional.filter(n => n !== bookName);
+      writableContext();
       await rebind('current', cur);
       await saveSettingsNow();
     }
@@ -321,6 +376,24 @@ export function createStHost(scriptOrHostWin = globalThis) {
   }
 
   async function saveCharRegexes(list) {
+    let ctx = writableContext();
+    if (typeof ctx?.writeExtensionField === 'function' && Array.isArray(ctx.characters?.[ctx.characterId]?.data?.extensions?.regex_scripts)) {
+      const before = await getCharRegexes();
+      ctx = writableContext();
+      const native = ctx.characters[ctx.characterId].data.extensions.regex_scripts;
+      const rows = mergeNativeRegexes(native, before, list);
+      await ctx.writeExtensionField(String(ctx.characterId), 'regex_scripts', rows);
+      // 走原生写入时助手不会自动重绘。只刷新仍显示的本卡消息，不重新载入聊天。
+      const refresh = api('refreshOneMessage');
+      if (refresh) {
+        const ids = [...win.document?.querySelectorAll?.('#chat > .mes[mesid]') || []]
+          .map(node => Number(node.getAttribute('mesid'))).filter(id => Number.isInteger(id) && id >= 0);
+        await Promise.allSettled(ids.map(async id => {
+          if (writableContext()?.chat === ctx.chat) await refresh(id);
+        }));
+      }
+      return;
+    }
     const replacer = api('replaceTavernRegexes');
     const updater = api('updateTavernRegexesWith');
     if (replacer) {
@@ -345,6 +418,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
   }
 
   async function saveCharScripts(list) {
+    writableContext();
     const replacer = api('replaceScriptTrees');
     const updater = api('updateScriptTreesWith');
     if (replacer) {
@@ -361,7 +435,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
   function currentCardVersion() {
     const ctx = getCtx();
     const ch = ctx?.characters?.[ctx?.characterId];
-    return ch?.data?.character_version || ch?.character_version || '1.6.0';
+    return ch?.data?.extensions?.dal_update?.version || ch?.data?.character_version || ch?.character_version || '1.6.0';
   }
 
   function notifyCardChanged(detail = {}) {
@@ -382,6 +456,7 @@ export function createStHost(scriptOrHostWin = globalThis) {
     scriptWin,
     api,
     isTauri,
+    writableContext,
     fetchJson,
     uploadUserImage,
     uploadUserAudio,

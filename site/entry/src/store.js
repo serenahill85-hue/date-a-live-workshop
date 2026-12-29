@@ -6,7 +6,6 @@ const LEDGER_LS = 'dal-workshop-ledger:v1';
 
 // 当前宿主的同步入口（启动、导入预览、版本显示）也要沿用同一本书。
 const currentBooks = new WeakMap();
-const legacyOwners = new WeakMap();
 const clone = value => JSON.parse(JSON.stringify(value));
 
 function syncBookName(host) {
@@ -17,19 +16,19 @@ function syncBookName(host) {
 
 function readRoot(host) {
   const value = host.readGlobalVar(LEDGER_VAR, null);
-  if (value?.books || value?.installed || value?.ota) return value;
+  if (value?.books || value?.installed) return value;
   try {
     const parsed = JSON.parse(host.win.localStorage?.getItem(LEDGER_LS) || 'null');
-    if (parsed?.books || parsed?.installed || parsed?.ota) return parsed;
+    if (parsed?.books || parsed?.installed) return parsed;
   } catch {}
   return {};
 }
 
 // v1 扁平台账没有统一的归属字段。独立扩展书不代表主书，不能据此认领。
 function legacyOwner(ledger) {
-  if (!ledger?.installed && !ledger?.ota) return null;
+  if (!ledger?.installed) return null;
   if (ledger.bookName) return ledger.bookName;
-  const names = new Set([ledger.primaryBook, ledger.ota?.bookName, ledger.ota?.primaryBook].filter(Boolean));
+  const names = new Set([ledger.primaryBook].filter(Boolean));
   for (const item of Object.values(ledger.installed || {})) {
     if (item.bookName && item.wbMode !== 'separate') names.add(item.bookName);
     for (const rec of item.records || []) {
@@ -41,7 +40,7 @@ function legacyOwner(ledger) {
 
 function asBooks(root, owner = legacyOwner(root)) {
   if (root.books) return root;
-  if (!root.installed && !root.ota) return { version: 2, books: {} };
+  if (!Object.keys(root).length) return { version: 2, books: {} };
   // 不确定归属的旧数据只留存，不向任何卡发放。
   if (!owner) return { version: 2, books: {}, unassigned: root };
   return { version: 2, books: { [owner]: { ...root, bookName: owner } } };
@@ -56,27 +55,13 @@ function forBook(host, root, bookName) {
   });
 }
 
-// 只允许在事务开始前从旧快照推断一次归属。提交或回退时，备份书可能已经被改写。
-async function findLegacyOwner(host) {
-  try {
-    const names = await host.api?.('getWorldbookNames')?.();
-    if (Array.isArray(names) && !names.includes(BACKUP_BOOK_NAME)) return null;
-    const backups = await host.ensureWorldbook(BACKUP_BOOK_NAME);
-    const saved = backups.find(e => e.name === '[ota-backup] snapshot');
-    if (!saved) return null;
-    const snap = JSON.parse(saved.content);
-    const owners = new Set((snap.frames || [snap]).map(f => f.primaryBook).filter(Boolean));
-    return owners.size === 1 ? [...owners][0] : null;
-  } catch {
-    return null;
-  }
+function readBooks(host) {
+  return asBooks(readRoot(host));
 }
 
-function readBooks(host, root = readRoot(host)) {
-  if (!root.ota) return asBooks(root);
-  const legacy = legacyOwners.get(host);
-  if (legacy?.source === JSON.stringify(root)) return asBooks(root, legacy.owner);
-  return asBooks(root);
+// 只在本机按主书名查找旧安装。读取旧书时不能切换当前卡的工作台账。
+export function installedBooks(host) {
+  return readBooks(host).books;
 }
 
 export function loadLedger(host, bookName = syncBookName(host)) {
@@ -87,14 +72,7 @@ export async function loadCurrentLedger(host, primaryBook) {
   if (primaryBook === undefined) primaryBook = (await host.getCharBookNames?.())?.primary;
   const name = primaryBook || '';
   currentBooks.set(host, name);
-  const root = readRoot(host);
-  if (root.ota && legacyOwner(root) === null) {
-    const source = JSON.stringify(root);
-    if (legacyOwners.get(host)?.source !== source) {
-      legacyOwners.set(host, { source, owner: await findLegacyOwner(host) });
-    }
-  }
-  return forBook(host, readBooks(host, root), name);
+  return loadLedger(host, name);
 }
 
 // 脚本保存明确抛错时，还原事务开始前的原始格式（含未迁移的扁平台账）。
@@ -142,13 +120,21 @@ export function otherBookHasWork(host, bookName, workId) {
     name !== bookName && Object.hasOwn(ledger.installed || {}, workId) && !ledger.installed[workId].paused);
 }
 
-// 一次安装或卸载只读写一次备份书。覆盖层独立于官方基线，OTA 改写基线不会覆盖模组。
-export function modBackups(host, ledger) {
+// 世界书文件属于酒馆账号，主书台账却按卡分开。旧版可有多张卡绑定同一物理书。
+export function otherBookUsesExtension(host, primary, book) {
+  return Object.entries(readBooks(host).books).some(([name, ledger]) =>
+    name !== primary && (name === book || Object.values(ledger.installed || {}).some(item =>
+      item.wbMode === 'separate' && item.bookName === book)));
+}
+
+// 预览、导出和迁移源只读。没有备份时，查阅操作不能建立空书。
+export function modBackups(host, ledger, { readOnly = false } = {}) {
   let entries;
   let dirty = false;
   return {
     async open({ kind, targetKey, book }) {
-      if (!entries) entries = [...await host.ensureWorldbook(BACKUP_BOOK_NAME, { create: true })];
+      if (!entries) entries = [...await host.ensureWorldbook(BACKUP_BOOK_NAME,
+        readOnly ? {allowMissing:true} : {create:true})];
       const owner = book && book !== ledger.bookName ? [ledger.bookName, book] : ledger.bookName;
       const name = backupEntryName(owner, kind, targetKey, ledger);
       const layerName = '[layers] ' + name;
@@ -157,6 +143,7 @@ export function modBackups(host, ledger) {
         return hit ? JSON.parse(hit.content) : null;
       }
       function put(key, value) {
+        if (readOnly) throw new Error('不能修改正在查阅的备份。');
         const idx = entries.findIndex(e => e.name === key);
         if (value != null) {
           const node = {

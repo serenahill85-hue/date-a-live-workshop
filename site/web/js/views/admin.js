@@ -1,4 +1,4 @@
-// 站长控制台：两级上传额度调控（全站默认上限 + 单用户大包提额）、举报处理、作品上下架、原版底卡热升级。
+// 站长控制台：两级上传额度调控（全站默认上限 + 单用户大包提额）、举报处理、作品上下架、原件索引维护。
 import { $, $$, esc, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { buildHref } from '../lib/router.js';
@@ -27,13 +27,13 @@ export async function renderAdmin(container) {
       </section>
 
       <section class="ws-panel">
-        <div style="font-weight:600;font-size:15px">原版底卡基准与云端 OTA 热更推送（当前：${esc(data.currentOriginal?.label || '未导入')}）</div>
+        <div style="font-weight:600;font-size:15px">工坊原件索引（当前：${esc(data.currentOriginal?.label || '未导入')}）</div>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
           <input id="origLabelInp" class="ws-input" style="max-width:160px" aria-label="发布版本标签" placeholder="留空使用卡内版本">
-          <input id="origNoteInp" class="ws-input" style="flex:1;min-width:220px" placeholder="热更说明（选填，玩家卡内更新可见，如：新增十香30张插画）" value="${esc(data.currentOriginal?.note || '')}">
+          <input id="origNoteInp" class="ws-input" style="flex:1;min-width:220px" placeholder="原件说明（选填）" value="${esc(data.currentOriginal?.note || '')}">
           <label class="btn primary" style="cursor:pointer;margin:0">
             <input type="file" id="origCardFile" accept=".json,.png" hidden>
-            <span>上传新版原卡发布热更</span>
+            <span>上传原卡更新索引</span>
           </label>
         </div>
       </section>
@@ -44,12 +44,13 @@ export async function renderAdmin(container) {
           ${(data.works || []).map(w => `<div class="ws-list-item">
             <div>
               <a data-nav href="${esc(buildHref(`/w/${encodeURIComponent(w.id)}`))}">${esc(w.title)}</a>
-              <div class="ws-muted">${esc(w.author?.name || w.author || '')} · ${w.status === 'published' ? '已公开' : '未公开'}</div>
+              <div class="ws-muted">${esc(w.author?.name || w.author || '')} · ${w.status === 'published' ? '已公开' : w.status === 'removed' ? '管理员下架' : '作者撤回'}</div>
             </div>
             <div class="ws-actions">
               <button type="button" class="btn${w.featured ? ' primary' : ''}" data-feature-work="${esc(w.id)}"
                 aria-pressed="${!!w.featured}" ${w.status !== 'published' && !w.featured ? 'disabled' : ''}>${w.featured ? '取消精选' : '精选置顶'}</button>
-              ${w.status === 'published' ? `<button type="button" class="btn danger" data-remove-work="${esc(w.id)}">下架作品</button>` : ''}
+              ${w.status === 'published' ? `<button type="button" class="btn danger" data-remove-work="${esc(w.id)}">下架作品</button>` :
+                w.status === 'removed' ? `<button type="button" class="btn" data-restore-work="${esc(w.id)}">恢复公开</button>` : ''}
             </div>
           </div>`).join('') || '<div class="ws-list-item">尚无公开作品</div>'}
         </div>
@@ -135,7 +136,7 @@ export async function renderAdmin(container) {
           'X-Note': encodeURIComponent(note),
         },
       });
-      toast(`已发布原版热更基准 ${res.label}（共 ${res.partCount} 项索引）`);
+      toast(`已更新原件索引 ${res.label}（共 ${res.partCount} 项索引）`);
       await renderAdmin(container);
     } catch (err) {
       toast(err.message, 'error');
@@ -166,6 +167,20 @@ export async function renderAdmin(container) {
       } finally {
         btn.disabled = false;
       }
+    };
+  });
+
+  $$('[data-restore-work]', container).forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api('/api/admin/works/'+encodeURIComponent(btn.dataset.restoreWork)+'/status', {
+          method:'POST', body:{status:'published'},
+        });
+        toast('已恢复公开');
+        await renderAdmin(container);
+      } catch (err) { toast(err.message,'error'); }
+      finally { btn.disabled=false; }
     };
   });
 

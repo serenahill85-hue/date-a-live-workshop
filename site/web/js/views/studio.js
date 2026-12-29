@@ -17,10 +17,22 @@ const INVERSE_INPUTS = [...Object.keys(INVERSE_FIELDS), 'startForm', 'inversePow
 const SPIRIT_INPUTS = ['name', 'codename', 'angel', 'dress', 'powerTier', 'encounter', 'aliases', 'appearance', 'personality', 'background', 'ability', 'limit', ...INVERSE_INPUTS];
 
 function isSpiritWork(w) {
-  if (!w || !Array.isArray(w.parts) || !w.parts.length) return false;
-  const spCount = w.parts.filter(p => p.kind === 'spirit').length;
-  const avCount = w.parts.filter(p => p.kind === 'avatar').length;
-  return spCount === 1 && avCount <= 1 && w.parts.every(p => p.kind === 'spirit' || p.kind === 'entry' || p.kind === 'avatar');
+  // 简表只能无损表示一位角色、可选的同名默认头像和普通新增条目。
+  const [first, ...rest] = w?.parts || [];
+  if (first?.kind !== 'spirit' || !first.data) return false;
+  return rest.every((p,i) => {
+    if (!p.data || (p.op && p.op !== 'add')) return false;
+    if (p.kind === 'avatar') return i === 0 && p.data.roleName === first.data.name &&
+      p.data.image === first.data.avatar && p.data.variant === '默认';
+    return p.kind === 'entry' && p.data.content?.trim() && ['constant','selective'].includes(p.data.strategy?.type);
+  });
+}
+
+function targetFields(p) {
+  return {
+    targetKey:p.targetKey ?? p.target_key, targetAlt:p.targetAlt ?? p.target_alt,
+    targetName:p.targetName ?? p.target_name, targetHash:p.targetHash ?? p.target_hash,
+  };
 }
 
 function inferTabFromWork(w) {
@@ -140,7 +152,10 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
   const local = embedded && capabilities?.local;
   let trialId = 'local:' + [...crypto.getRandomValues(new Uint8Array(12))].map(n => n.toString(16).padStart(2, '0')).join('');
   let trialInstalled = false;
-  let activeTab = query.get('tab') || (existingWork ? inferTabFromWork(existingWork) : 'spirit');
+  let activeTab = existingWork ? inferTabFromWork(existingWork) : query.get('tab') || 'spirit';
+  let baseRevision = existingWork?.revision ?? null;
+  const staleDraft = () => existingWork && (baseRevision == null || baseRevision !== existingWork.revision);
+  const conflictHint = '这份草稿的版本与线上作品不一致。请保留草稿，在最新作品中合并改动后再发布。';
   if (!['spirit', 'art', 'file'].includes(activeTab)) activeTab = 'spirit';
 
   // 独立高清封面海报（最长边 1440px WebP，彻底解决用 256×256 小头像当海报发糊的问题）
@@ -194,17 +209,13 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
     fileIntro = spiritForm.intro = existingWork.intro || '';
     wbMode = existingWork.wbMode || 'merge';
     bookName = existingWork.bookName || '';
-    if (typeof existingWork.cover === 'string' && existingWork.cover.startsWith('/api/images/')) {
+    if (typeof existingWork.cover === 'string' && /^\/(?:api\/images|art)\//.test(existingWork.cover)) {
       customCover = existingWork.cover;
     }
 
     if (isSpiritWork(existingWork)) {
       const spPart = existingWork.parts.find(p => p.kind === 'spirit');
       if (spPart?.data) Object.assign(spiritForm, spPart.data);
-      // 若旧版作品的 cover 恰好等于 256×256 小头像，允许作者重新上传独立高清海报
-      if (customCover && spiritForm.avatar && customCover === `/api/images/${spiritForm.avatar}.webp`) {
-        // 保留显示但标记可替换
-      }
       spiritEntries = existingWork.parts
         .filter(p => p.kind === 'entry')
         .map(p => ({
@@ -224,57 +235,19 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         kind: p.kind,
         subKind: p.data.kind,
         op: p.op,
-        targetKey: p.targetKey,
+        original:{ ...targetFields(p), op:p.op, data:p.data },
       }));
     } else {
-      const incomingAvatars = existingWork.parts.filter(p => p.kind === 'avatar' && p.data?.image);
-      const pairedHashes = new Set();
-      const nonAvatarParts = existingWork.parts.filter(p => p.kind !== 'avatar');
-      parsedParts = nonAvatarParts.map(p => {
-        const row = {
-          checked: true,
-          kind: p.kind,
-          op: p.op,
-          name: p.name,
-          target_key: p.targetKey,
-          target_alt: p.targetAlt,
-          data: p.data,
-          pairedAvatar: null,
-        };
-        if (p.kind === 'entry') {
-          const guessedRole = inferRoleNameFromEntry(p.data?.name || p.name, p.data?.content);
-          const hitAv = incomingAvatars.find(
-            a => !pairedHashes.has(`${a.data.roleName}|${a.data.image}`) && a.data?.roleName && (a.data.roleName === guessedRole || String(p.name || '').includes(a.data.roleName)),
-          );
-          if (hitAv) {
-            pairedHashes.add(`${hitAv.data.roleName}|${hitAv.data.image}`);
-            row.pairedAvatar = {
-              roleName: hitAv.data.roleName,
-              variant: hitAv.data.variant || '工坊',
-              image: hitAv.data.image,
-            };
-          }
-        }
-        return row;
-      });
-      for (const av of incomingAvatars) {
-        if (pairedHashes.has(`${av.data.roleName}|${av.data.image}`)) continue;
-        parsedParts.push({
-          checked: true,
-          kind: 'avatar',
-          op: av.op || 'add',
-          name: av.name || `头像 · ${av.data.roleName}`,
-          target_key: av.targetKey,
-          target_alt: av.targetAlt,
-          data: { ...av.data },
-        });
-      }
+      // 旧作的部件已有独立的操作与顺序，不能根据姓名猜测配对、折叠同图或把替换改成新增。
+      parsedParts = existingWork.parts.map(p => ({
+        checked:true, kind:p.kind, op:p.op, name:p.name, ...targetFields(p), data:p.data,
+      }));
     }
   }
 
   // 不保存宿主状态、登录信息、临时文件地址和选择框里未交付的本地文件。
   const snapshot = () => ({
-    trialId, trialInstalled, activeTab, customCover, spiritForm, spiritEntries, spiritDetailsOpen, inverseOpen,
+    trialId, trialInstalled, baseRevision, activeTab, customCover, spiritForm, spiritEntries, spiritDetailsOpen, inverseOpen,
     touched:[...touched], artItems, artTitle, artSummary, artUploadKind, parsedParts, fileTitle, fileSummary,
     fileIntro, wbMode, bookName, changelog, tags,
   });
@@ -304,6 +277,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         ({ trialId, trialInstalled, activeTab, customCover, spiritEntries, spiritDetailsOpen, inverseOpen,
           artItems, artTitle, artSummary, artUploadKind, parsedParts, fileTitle, fileSummary, fileIntro,
           wbMode, bookName, changelog, tags } = state);
+        baseRevision = state.baseRevision ?? null;
         Object.assign(spiritForm, state.spiritForm);
         touched.clear();
         for (const k of state.touched || []) touched.add(k);
@@ -580,6 +554,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         }
         return;
       }
+      if (staleDraft()) return toast(conflictHint, 'error');
       if (!await ensureAuth()) return;
       const ready = await media.uploadSelected(payload);
       const endpoint = existingWork ? `/api/works/${encodeURIComponent(existingWork.id)}/versions` : '/api/works';
@@ -616,6 +591,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
           ${embedded && capabilities?.extract ? '<button type="button" class="btn" id="btnExtractCard" aria-expanded="false">从当前卡提取</button>' : ''}
         </div>
         ${incomingError ? `<div class="ws-notice warn" role="alert">${esc(incomingError)}</div>` : ''}
+        ${staleDraft() ? `<div class="ws-notice warn" role="alert">${esc(conflictHint)}</div>` : ''}
         <div id="extraction" hidden></div>
 
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
@@ -1108,13 +1084,15 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
     collect = () => {
 
       const validEntries = spiritEntries.filter(en => String(en.content || '').trim());
-      if (validEntries.length) {
+      if (!existingWork && validEntries.length) {
         autoFillSpiritFromEntry(spiritForm, validEntries[0]);
       }
 
-      const title = spiritForm.codename ? `${spiritForm.name} 〈${spiritForm.codename}〉` : spiritForm.name;
+      const title = existingWork?.title || (spiritForm.codename ? `${spiritForm.name} 〈${spiritForm.codename}〉` : spiritForm.name);
       const parts = [{ kind: 'spirit', op: 'add', data: { ...spiritForm } }];
-      if (/^[0-9a-f]{64}$/i.test(spiritForm.avatar) && String(spiritForm.name || '').trim()) {
+      const oldSpirit = existingWork?.parts.find(p => p.kind === 'spirit');
+      const includeAvatar = !oldSpirit || oldSpirit.data.avatar !== spiritForm.avatar || existingWork.parts.some(p => p.kind === 'avatar');
+      if (includeAvatar && /^[0-9a-f]{64}$/i.test(spiritForm.avatar) && String(spiritForm.name || '').trim()) {
         parts.push({
           kind: 'avatar',
           op: 'add',
@@ -1128,11 +1106,13 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
       }
 
       for (const en of validEntries) {
-        const keys = String(en.keysText || '')
+        const previous = en.rawData?.strategy?.keys;
+        const keepKeys = Array.isArray(previous) && previous.join(', ') === en.keysText;
+        const keys = keepKeys ? previous : String(en.keysText || '')
           .split(/[,，、\n]+/)
           .map(s => s.trim())
           .filter(Boolean);
-        if (en.strategyType === 'selective' && !keys.length && spiritForm.name) {
+        if (!keepKeys && en.strategyType === 'selective' && !keys.length && spiritForm.name) {
           keys.push(spiritForm.name);
         }
         parts.push({
@@ -1143,7 +1123,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
           data: {
             ...(en.rawData || {}),
             name: String(en.name || `[角色] ${spiritForm.name}`).trim(),
-            enabled: true,
+            enabled: en.rawData?.enabled !== false,
             strategy: {
               ...(en.rawData?.strategy || {}),
               type: en.strategyType === 'constant' ? 'constant' : 'selective',
@@ -1158,13 +1138,13 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
       return {
         title,
         summary:
-          spiritForm.summary ||
+          existingWork ? spiritForm.summary : spiritForm.summary ||
           [spiritForm.angel, spiritForm.demon, spiritForm.dress, validEntries.length ? `附 ${validEntries.length} 条角色世界书` : ''].filter(Boolean).join(' · '),
         intro: spiritForm.intro || '',
         cover: customCover || (/^[0-9a-f]{64}$/i.test(spiritForm.avatar) ? spiritForm.avatar : null),
         wbMode: validEntries.length ? wbMode : 'merge',
         bookName: validEntries.length && wbMode === 'separate' ? (bookName || `约战工坊·${spiritForm.name}`).trim() : null,
-        revision: existingWork?.revision,
+        revision: baseRevision,
         parts,
       };
     };
@@ -1343,28 +1323,31 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
       }
       const parts = artItems.map(it => {
         if (it.kind === 'avatar') {
-          const isReplace = it.op === 'replace' && builtinRoleSet.has(it.roleName);
+          const sameTarget = it.original?.op === 'replace' && it.op === 'replace' && it.original.data.roleName === it.roleName;
+          const isReplace = sameTarget || (it.op === 'replace' && builtinRoleSet.has(it.roleName));
           return {
             kind: 'avatar',
             op: isReplace ? 'replace' : 'add',
-            target_key: isReplace ? `${it.roleName}|` : null,
+            ...(sameTarget ? targetFields(it.original) : {target_key:isReplace ? `${it.roleName}|` : null}),
             data: {
               roleName: it.roleName,
-              variant: isReplace ? '' : it.variant || '',
+              variant: isReplace && !sameTarget ? '' : it.variant || '',
               image: it.image,
             },
           };
         }
         return {
           kind: 'cg',
-          op: 'add',
+          op: it.op || 'add',
+          ...targetFields(it.original || it),
           data: {
+            ...it.original?.data,
             roleName: it.roleName,
             title: it.title || '新插画',
             kind: it.subKind === 'sp' ? 'sp' : 'cg',
             stageMin: it.stageMin || '相识',
             rating: it.rating || 'safe',
-            cue: it.cue || it.title || '',
+            cue: it.cue ?? it.title ?? '',
             image: it.image,
             width: it.width,
             height: it.height,
@@ -1377,7 +1360,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         title: artTitle.trim() || artItems[0]?.title || artItems[0]?.roleName + ' · 图包',
         summary: artSummary.trim(),
         cover: customCover || firstCg?.image || artItems[0]?.image || null,
-        revision: existingWork?.revision,
+        revision: baseRevision,
         parts,
       };
     };
@@ -1725,12 +1708,11 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
           outParts.push({
             kind: 'avatar',
             op: p.op || 'add',
-            target_key: p.target_key ?? p.targetKey ?? null,
-            target_alt: p.target_alt ?? p.targetAlt ?? null,
+            ...targetFields(p),
             data: {
               ...p.data,
               roleName: rName,
-              variant: p.op === 'replace' ? String(p.data?.variant ?? '').trim() : String(p.data?.variant || '工坊').trim(),
+              variant: String(p.data?.variant ?? (p.op === 'replace' ? '' : '工坊')).trim(),
             },
           });
           continue;
@@ -1738,11 +1720,8 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         outParts.push({
           kind: p.kind,
           name: p.name,
-          targetName: p.targetName || p.target_name,
-          targetHash: p.targetHash || p.target_hash,
+          ...targetFields(p),
           op: p.op,
-          target_key: p.target_key ?? p.targetKey ?? null,
-          target_alt: p.target_alt ?? p.targetAlt ?? null,
           data: p.data,
         });
         if (p.kind === 'entry' && p.pairedAvatar?.image) {
@@ -1772,7 +1751,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         cover: customCover || fallbackAvatarHash || null,
         wbMode,
         bookName: wbMode === 'separate' ? bookName.trim() : null,
-        revision: existingWork?.revision,
+        revision: baseRevision,
         parts: outParts,
       };
     };

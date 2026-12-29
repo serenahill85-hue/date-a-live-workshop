@@ -4,7 +4,7 @@
 
   var cachedDalArt = undefined;
   window.__DAL_ART_URL__ = function (url) {
-    var prefix = 'https://birdimage.kdns.fr/PicGo/DateaLive/panel/';
+    var prefix = 'panel/';
     if (typeof url !== 'string' || !url.startsWith(prefix)) return url;
     var rel = url.slice(48);
     try {

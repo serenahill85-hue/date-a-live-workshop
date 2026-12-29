@@ -27,10 +27,6 @@ import { audit, effectiveUploadMb, highestRating, tx } from './db.js';
 import { parseUpload } from './formats.js';
 import { HASH64, hasImage, readImage, storeUploadedImage } from './images.js';
 import {
-  buildOriginalOtaDelta,
-  updaterOnly,
-  needsEntryUpgrade,
-  checkOriginalOta,
   currentOriginal,
   originalIndex,
   workPartHash as partHash,
@@ -145,6 +141,7 @@ function summarizeWorkRow(w, author) {
     wbMode: w.wb_mode,
     bookName: w.book_name,
     status: w.status,
+    ...(w.status==='removed' ? {removedReason:w.removed_reason || ''} : {}),
     revision: w.revision,
     version: w.version_no,
     likes: w.like_count,
@@ -165,16 +162,14 @@ function summarizeWorkRow(w, author) {
   };
 }
 
-function updateFts(db, workId, { title, summary, intro, authorName, partNames }) {
+// 在发布或管理员变更状态的同一个事务中，按当前公开版本重建索引。
+export function updateFts(db, workId) {
   db.prepare('DELETE FROM works_fts WHERE work_id = ?').run(workId);
-  db.prepare('INSERT INTO works_fts (work_id, title, summary, intro, author, parts) VALUES (?, ?, ?, ?, ?, ?)').run(
-    workId,
-    title,
-    summary,
-    intro,
-    authorName,
-    partNames,
-  );
+  db.prepare(`INSERT INTO works_fts (work_id, title, summary, intro, author, parts)
+    SELECT w.id, w.title, w.summary, w.intro, u.name,
+      (SELECT group_concat(name, ' ' ORDER BY ord) FROM parts WHERE version_id = w.current_version_id)
+    FROM works w JOIN users u ON u.id = w.author_id
+    WHERE w.id = ? AND w.status = 'published'`).run(workId);
 }
 
 export function workRoutes(router, { db, config, limiter }) {
@@ -190,20 +185,20 @@ export function workRoutes(router, { db, config, limiter }) {
   }));
 
   router.get('/api/images/:file', async ctx => {
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
     const m = /^([0-9a-f]{64})\.webp$/i.exec(ctx.params.file || '');
     if (!m) fail(404, 'not-found', '图片不存在');
     const buf = await readImage(config.dataDir, m[1].toLowerCase());
     if (!buf) fail(404, 'not-found', '图片不存在');
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
     ctx.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
     return ctx.binary(buf, 'image/webp');
   });
 
   router.get('/api/audio/:file', async ctx => {
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
     const pair = /^([0-9a-f]{64})\.(mp3|ogg|opus)$/.exec(ctx.params.file);
     if (!pair) fail(404, 'bad-audio-path', '音频不存在');
     const { bytes, mime } = await readAudio(config.dataDir, pair[1], pair[2]);
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
     ctx.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
     return ctx.binary(bytes, mime);
   });
@@ -241,7 +236,9 @@ export function workRoutes(router, { db, config, limiter }) {
     };
   });
 
-  router.get('/api/originals/current', () => {
+  router.get('/api/originals/current', ctx => {
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
+    ctx.noStore = true;
     const orig = currentOriginal(db, config.cardId);
     if (!orig) return { original: null, spirits: BUILTIN_SPIRITS, parts: [] };
     const idx = originalIndex(db, orig.id);
@@ -264,54 +261,6 @@ export function workRoutes(router, { db, config, limiter }) {
         rating: r.data?.rating || null,
       })),
     };
-  });
-
-  // 轻量检查官方主卡是否有新版本 OTA 热更（供酒馆内 0 楼封面与工坊顶栏轮询，支持跨域调用）
-  router.get('/api/originals/ota-check', ctx => {
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
-    ctx.noStore = true;
-    const cardVer = String(ctx.query.get('cardVer') || '').slice(0, 60);
-    return checkOriginalOta(db, config.cardId, { cardVer });
-  });
-
-  // 带当前绑定主世界书/正则/脚本实时哈希指纹的深度 OTA 检查（可检测玩家手动切回/还原旧世界书后重新解锁热更）
-  router.post('/api/originals/ota-check', async ctx => {
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
-    ctx.noStore = true;
-    const body = await ctx.json(262_144);
-    const cardVer = String(body?.cardVer || ctx.query.get('cardVer') || '').slice(0, 60);
-    const check = checkOriginalOta(db, config.cardId, { cardVer, hashes: body?.hashes || null });
-    if (body?.preview === true && !check.blockedReason && (check.hasUpdate || check.driftCounts?.userModifiedEntries > 0)) {
-      check.previewEntries = buildOriginalOtaDelta(db, config.cardId, { ...body.hashes, cardVer })?.entries || [];
-    }
-    return check;
-  });
-
-  // 拉取官方主卡完整 OTA 热更包（无哈希对照时的只读回退）
-  router.get('/api/originals/ota-bundle', ctx => {
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
-    ctx.noStore = true;
-    const delta = buildOriginalOtaDelta(db, config.cardId, {});
-    if (!delta) fail(404, 'no-original', '当前尚未导入原版基准卡');
-    return delta;
-  });
-
-  // 按客户端本地各部件 SHA-256 只下发有变动的增量差分 OTA 热更包（世界书 / 正则 / 4 条角色脚本 / CG 目录）
-  router.post('/api/originals/ota-bundle', async ctx => {
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
-    ctx.noStore = true;
-    const body = await ctx.json(262_144);
-    const rawHashes = body?.hashes && typeof body.hashes === 'object' ? body.hashes : {};
-    const client = { ...rawHashes, cardVer: body?.cardVer || rawHashes.cardVer || '' };
-    const delta = buildOriginalOtaDelta(db, config.cardId, client);
-    if (!delta) fail(404, 'no-original', '当前尚未导入原版基准卡');
-    // Clients still using the old entry need the updater even when the stored
-    // script bytes already match but the running iframe has not yet reloaded.
-    if (needsEntryUpgrade(delta, client)) {
-      const full = buildOriginalOtaDelta(db, config.cardId, {});
-      return updaterOnly({ ...full, needsPositions: delta.needsPositions }, client);
-    }
-    return delta;
   });
 
   // 免登录公开列表（支持 1~2 字短中文名如“狂三”“澪”精准搜索 + 3 字以上 FTS5 trigram 搜索）
@@ -455,13 +404,14 @@ export function workRoutes(router, { db, config, limiter }) {
       versions: db.prepare(`SELECT version_no AS version, created_at AS createdAt, changelog
         FROM work_versions WHERE work_id = ? ORDER BY version_no DESC`).all(w.id),
       liked,
-      canEdit: Boolean(viewer && (viewer.id === w.author_id || viewer.role === 'admin')),
+      canEdit: Boolean(viewer && (viewer.role === 'admin' || viewer.id === w.author_id && w.status !== 'removed')),
       parts,
     };
   });
 
   // 免登录一键导入数据包（直接带齐所选部件与关联图片的 Base64，使酒馆入口零跨域障碍落盘）
   router.get('/api/works/:id/bundle', async ctx => {
+    ctx.headers['Access-Control-Allow-Origin'] = '*';
     const w = db
       .prepare(
         `SELECT w.*, u.id AS u_id, u.name AS u_name
@@ -509,7 +459,6 @@ export function workRoutes(router, { db, config, limiter }) {
       audio[hash] = bytes.toString('base64');
     }
 
-    ctx.headers['Access-Control-Allow-Origin'] = '*';
     return {
       work: {
         id: w.id,
@@ -637,6 +586,7 @@ export function workRoutes(router, { db, config, limiter }) {
       : null;
     if (ctx.params.id && !w) fail(404, 'not-found', '找不到该作品');
     if (w && w.author_id !== u.id && u.role !== 'admin') fail(403, 'forbidden', '只能更新自己发布的作品');
+    if (w?.status === 'removed' && u.role !== 'admin') fail(403, 'work-removed', '作品已由管理员下架，请联系管理员恢复后再更新。');
     if (w && body?.revision != null && Number(body.revision) !== w.revision) {
       fail(409, 'package-conflict', '作品已在别处更新，请刷新后再发布新版本');
     }
@@ -705,7 +655,7 @@ export function workRoutes(router, { db, config, limiter }) {
       db.prepare(
         `UPDATE works SET
            section = ?, sections = ?, category = ?, title = ?, summary = ?, intro = ?, cover = ?,
-           wb_mode = ?, book_name = ?, status = 'published', current_version_id = ?,
+           wb_mode = ?, book_name = ?, status = 'published', removed_reason = NULL, current_version_id = ?,
            revision = ?, version_no = ?, code_flag = ?, ops = ?, kinds = ?, part_count = ?,
            preview = ?, updated_at = ?, tags = ?, rating = ?
          WHERE id = ?`,
@@ -715,8 +665,7 @@ export function workRoutes(router, { db, config, limiter }) {
         tags, highestRating(parts.map(p => p.data?.rating)), id,
       );
 
-      const author = w ? db.prepare('SELECT name FROM users WHERE id = ?').get(w.author_id) : u;
-      updateFts(db, id, { title, summary, intro, authorName: author.name, partNames: parts.map(p => p.name).join(' ') });
+      updateFts(db, id);
       audit(db, u.id, w ? 'work.version' : 'work.publish', id, w ? `v${version}` : title);
     });
     return { id, version, revision };
@@ -731,6 +680,7 @@ export function workRoutes(router, { db, config, limiter }) {
     const w = db.prepare('SELECT * FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId);
     if (!w) fail(404, 'not-found', '找不到该作品');
     if (w.author_id !== u.id && u.role !== 'admin') fail(403, 'forbidden', '无权撤回他人作品');
+    if (w.status === 'removed') fail(403, 'work-removed', '作品已由管理员下架，不能改为作者撤回。');
     tx(db, () => {
       db.prepare("UPDATE works SET status = 'withdrawn', featured_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?").run(now(), w.id);
       db.prepare('DELETE FROM works_fts WHERE work_id = ?').run(w.id);

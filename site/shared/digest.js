@@ -1,3 +1,4 @@
+// 由 tools/sync-from-card-dev.mjs 从主卡维护源码生成，请勿手改。
 // 紧凑纯 JS UTF-8 SHA-256（与服务端 node:crypto sha256 逐字节一致，不依赖 HTTPS window.crypto.subtle）
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

@@ -284,6 +284,7 @@ button:disabled {
 }
 
 /* 按钮体系（对齐 P1 封面黑墨金边美学） */
+.btn[hidden], .ws-nav-pill-cnt[hidden] { display:none; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -1536,11 +1537,6 @@ button:disabled {
 .ws-tick input, .ws-part-line input[type=checkbox] { accent-color:var(--accent); flex-shrink:0; width:16px; height:16px; }
 .ws-view details > summary { cursor:pointer; color:var(--ink-2); font-size:13px; line-height:2; }
 .ws-view details > summary:hover, .ws-author:hover, .ws-tag:hover { color:var(--accent); }
-.ws-resume { box-shadow:inset 3px 0 var(--accent), var(--shadow-card); }
-.ws-ota-conflicts { margin-top:8px; }
-.ws-ota-conflicts > summary { color:var(--ink-1); font-weight:600; }
-.ws-conflict { padding:6px 0 4px; border-top:1px solid var(--line); }
-.ws-conflict summary { padding-left:30px; }
 .ws-diff {
   display:block; overflow:auto; max-height: min(44dvh, 470px);
   border:1px solid var(--line); border-radius:var(--r-sm);

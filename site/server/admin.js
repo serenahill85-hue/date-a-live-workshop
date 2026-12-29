@@ -4,6 +4,7 @@ import { DEFAULT_UPLOAD_META, audit, defaultUploadMb, effectiveUploadMb, setMeta
 import { cardJsonFromPng } from './formats.js';
 import { currentOriginal, importOriginal } from './original.js';
 import { cleanLine, fail, now } from './util.js';
+import { updateFts } from './works.js';
 
 function requireAdmin(ctx) {
   const u = ctx.session?.user;
@@ -33,9 +34,9 @@ export function adminRoutes(router, { db, config }) {
       )
       .all();
     const removedWorks = db
-      .prepare("SELECT id, title, status, removed_reason, updated_at FROM works WHERE card_id = ? AND status != 'published' ORDER BY updated_at DESC LIMIT 100")
+      .prepare("SELECT id, title, status, removed_reason, updated_at FROM works WHERE card_id = ? AND status = 'removed' ORDER BY updated_at DESC LIMIT 100")
       .all(config.cardId);
-    const works = db.prepare(`SELECT w.id, w.title, w.status, w.rating, u.name AS author,
+    const works = db.prepare(`SELECT w.id, w.title, w.status, w.removed_reason AS removedReason, w.rating, u.name AS author,
       w.featured_at IS NOT NULL AS featured FROM works w JOIN users u ON u.id = w.author_id
       WHERE w.card_id = ? ORDER BY w.featured_at DESC, w.updated_at DESC`).all(config.cardId)
       .map(w => ({ ...w, featured: !!w.featured }));
@@ -115,14 +116,15 @@ export function adminRoutes(router, { db, config }) {
     if (!['published', 'removed'].includes(status)) fail(400, 'bad-status', '状态无效');
     const w = db.prepare('SELECT * FROM works WHERE id = ? AND card_id = ?').get(ctx.params.id, config.cardId);
     if (!w) fail(404, 'not-found', '作品不存在');
+    if (w.status === 'withdrawn') fail(409, 'author-withdrawn', '作品已由作者撤回，请由作者决定是否重新发布。');
     tx(db, () => {
-      db.prepare('UPDATE works SET status = ?, removed_reason = ?, featured_at = NULL, updated_at = ? WHERE id = ?').run(
+      db.prepare('UPDATE works SET status = ?, removed_reason = ?, featured_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?').run(
         status,
         status === 'removed' ? cleanLine(reason, 200) : null,
         now(),
         w.id,
       );
-      if (status === 'removed') db.prepare('DELETE FROM works_fts WHERE work_id = ?').run(w.id);
+      updateFts(db, w.id);
       audit(db, admin.id, `work.${status}`, w.id, cleanLine(reason, 200));
     });
     return { ok: true };

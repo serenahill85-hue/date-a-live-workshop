@@ -13,7 +13,7 @@
     "cli": "node --disable-warning=ExperimentalWarning server/cli.js",
     "build:entry": "node entry/build.mjs",
     "sync:catalog": "node ../tools/sync-from-card-dev.mjs",
-    "pretest": "node ../tools/build-opening.mjs",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "build:opening": "node ../tools/build-opening.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
   }
 }

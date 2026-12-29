@@ -67,11 +67,13 @@ export async function renderWork(container, workId, appCtx) {
         <a data-nav href="${esc(buildHref('/'))}" class="ws-back">${icon('back')}<span>返回</span></a>
         <div class="ws-actions">
           ${work.canEdit ? `<a data-nav href="${esc(buildHref(`/w/${encodeURIComponent(work.id)}/edit`))}" class="btn">更新版本</a>` : ''}
-          ${work.canEdit ? `<button type="button" class="btn danger" id="btnWithdrawWork">撤回</button>` : ''}
+          ${work.canEdit && work.status === 'published' ? `<button type="button" class="btn danger" id="btnWithdrawWork">撤回</button>` : ''}
           <button type="button" class="btn" id="btnReportWork">举报</button>
         </div>
       </div>
 
+      ${work.status === 'removed' ? `<p class="ws-notice warn">管理员下架。${esc(work.removedReason || '')}</p>` :
+        work.status === 'withdrawn' ? '<p class="ws-notice">作者撤回，当前未公开。</p>' : ''}
       <header class="ws-detail-head">
         <div>
           <h1 class="ws-detail-title">${esc(work.title)}</h1>

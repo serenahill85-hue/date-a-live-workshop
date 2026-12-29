@@ -4,10 +4,11 @@ import { isHidden, toggleVisibility } from './lib/gallery.js';
 import { authState, initAuth, onAuthChange, openLoginDialog } from './lib/auth.js';
 import { callHost, embedded } from './lib/bridge.js';
 import { buildHref, currentRoute, navigate, onRouteChange } from './lib/router.js';
+import { showHome } from './lib/work-updates.js';
 import { renderAdmin } from './views/admin.js';
-import { renderGuide } from './views/guide.js?v=206';
+import { renderGuide } from './views/guide.js?v=210';
 import { renderHome } from './views/home.js';
-import { renderImports } from './views/imports.js?v=206';
+import { renderImports } from './views/imports.js?v=210';
 import { renderOriginal } from './views/original.js';
 import { renderStudio } from './views/studio.js';
 import { renderWork } from './views/work.js';
@@ -45,45 +46,34 @@ const SPIRIT_RIBBON_LIST = RIBBON_ORDER.map(fullName => {
 const appCtx = {
   hostStatus: null,
   hostError: '',
-  otaStatus: null,
-  otaError: '',
+  workUpdates:0,
+  onUpdates(updates) {
+    appCtx.workUpdates = updates.size;
+    const badge = $('#workUpdateCount');
+    if (badge) {
+      const n = Object.keys(appCtx.hostStatus?.installed || {}).length;
+      badge.textContent = updates.size ? '可更新 ' + updates.size : String(n || '');
+      badge.hidden = !updates.size && !n;
+    }
+    if (appCtx.hostStatus?.capabilities?.local) {
+      callHost('updatesAvailable',{available:updates.size > 0},3000).catch(()=>{});
+    }
+  },
   renderChrome: () => renderChrome(),
   async refreshHostStatus() {
     if (!embedded) return null;
     appCtx.hostError = '';
-    appCtx.otaError = '';
     let res = null;
     try {
-      res = await callHost('status', {}, 6000);
+      res = await callHost('status', {management:currentRoute().pathname === '/imports'}, 6000);
+      if (this.isRouteStale?.()) return null;
+      if (appCtx.hostStatus?.bookName !== res?.bookName) appCtx.workUpdates = 0;
       appCtx.hostStatus = res || null;
       authState.bridge = res || null;
     } catch (err) {
+      if (this.isRouteStale?.()) return null;
       appCtx.hostStatus = null;
       appCtx.hostError = err?.message || '宿主桥接未响应';
-    }
-    const { pathname } = currentRoute();
-    if (pathname === '/new' || pathname === '/publish' || pathname.endsWith('/edit')) return res;
-    const cardVer = res?.cardVer || '';
-    if (cardVer) {
-      try {
-        let data = null;
-        if (res && Object.hasOwn(res, 'baseCardVer')) {
-          data = await callHost('checkOta', { preview: pathname === '/imports' }, 20_000).catch(() => null);
-        }
-        if (!data) {
-          const r = await fetch(`/api/originals/ota-check?cardVer=${encodeURIComponent(cardVer)}&_t=${Date.now()}`, {
-            cache: 'no-store',
-          });
-          data = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(data.message || `检查更新失败 (${r.status})`);
-        }
-        appCtx.otaStatus = data;
-      } catch (err) {
-        appCtx.otaStatus = null;
-        appCtx.otaError = err?.message || '无法连接云端更新服务';
-      }
-    } else {
-      appCtx.otaStatus = null;
     }
     return res;
   },
@@ -135,13 +125,8 @@ function renderChrome() {
             `<a data-nav href="${esc(buildHref('/', { section: sec }))}" class="${isHome && activeSection === sec ? 'is-active' : ''}">${esc(SECTION_LABEL[sec])}</a>`,
         ).join('')}
         <a data-nav href="${esc(buildHref('/imports'))}" class="${pathname === '/imports' ? 'is-active' : ''}">
-          ${embedded ? '已导入' : '我的'}${
-            appCtx.otaStatus?.hasUpdate
-              ? `<span class="ws-nav-pill-cnt" style="background:var(--warn);color:#fff" title="发现官方主卡热更新">热更</span>`
-              : installedCount
-                ? `<span class="ws-nav-pill-cnt">${installedCount}</span>`
-                : ''
-          }
+          ${embedded ? '已导入' : '我的'}<span id="workUpdateCount" class="ws-nav-pill-cnt"
+            ${appCtx.workUpdates || installedCount ? '' : 'hidden'}>${appCtx.workUpdates ? '可更新 '+appCtx.workUpdates : installedCount || ''}</span>
         </a>
         <a data-nav href="${esc(buildHref('/original'))}" class="${pathname === '/original' ? 'is-active' : ''}">原版</a>
         <a data-nav href="${esc(buildHref('/guide'))}" class="${pathname === '/guide' ? 'is-active' : ''}">指南</a>
@@ -268,7 +253,7 @@ async function dispatchRoute() {
 
   const authorRoute = /^\/u\/([^/]+)$/.exec(pathname);
   if (pathname === '/' || authorRoute) {
-    await renderHome(view, {
+    await showHome(ctx,()=>renderHome(view, {
       author: authorRoute ? decodeURIComponent(authorRoute[1]) : '',
       tag: query.get('tag') || '',
       kind: query.get('kind') || '',
@@ -278,8 +263,7 @@ async function dispatchRoute() {
       q: query.get('q') || '',
       sort: query.get('sort') || '',
       page: Math.max(1, Number(query.get('page')) || 1),
-      hostStatus: appCtx.hostStatus,
-    });
+    }));
     return;
   }
 
@@ -320,19 +304,19 @@ async function dispatchRoute() {
     return;
   }
 
-  await renderHome(view, {
+  await showHome(ctx,()=>renderHome(view, {
     section: '',
     category: '',
     spirit: '',
     q: '',
     sort: 'updated',
     page: 1,
-    hostStatus: appCtx.hostStatus,
-  });
+  }));
 }
 
 async function boot() {
-  await Promise.all([initAuth(), currentRoute().pathname !== '/imports' && appCtx.refreshHostStatus()]);
+  const path = currentRoute().pathname;
+  await Promise.all([initAuth(),path !== '/imports' && path !== '/' && !path.startsWith('/u/') && appCtx.refreshHostStatus()]);
   // 发布台登录只更新账号信息，不能打断正在填写的表单。
   onAuthChange(() => {
     const path = currentRoute().pathname;

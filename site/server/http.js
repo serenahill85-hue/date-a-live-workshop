@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
+import { MEDIA_ORIGINS } from '../shared/media-origins.js';
 import { HttpError } from './util.js';
 
 const MIME = {
@@ -17,12 +18,14 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+const hosts = [...new Set(Object.values(MEDIA_ORIGINS).map(value => new URL(value).origin))].join(' ');
+export const mediaCsp = "img-src 'self' data: blob: " + hosts + "; media-src 'self' blob: " + hosts;
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   // 允许嵌入酒馆全屏 iframe（不设 DENY/SAMEORIGIN），同时严禁内联脚本与外域脚本执行
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://birdimage.kdns.fr; media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " + mediaCsp + "; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'",
 };
 
 export function createRouter() {

@@ -1,4 +1,4 @@
-// 工坊与自建角色库（无限容量收藏池）：独立于单局 3 槽上限，供开场建档页「Ⅰ 角色」随时检阅、勾选参战或一键发布。
+// 工坊与自建角色库（无限容量收藏池）：与本局席位分开保存，供开场建档页「Ⅰ 角色」随时检阅、勾选参战或一键发布。
 
 import { checkSpiritName, INVERSE_FIELDS, INVERSE_TIERS } from '../../shared/parts.js';
 

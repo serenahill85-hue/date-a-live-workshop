@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { adminRoutes } from './admin.js';
 import { authRoutes, authenticate } from './auth.js';
 import { openDb } from './db.js';
-import { baseHeaders, createRouter, readBody, serveStaticFile } from './http.js';
+import { baseHeaders, createRouter, mediaCsp, readBody, serveStaticFile } from './http.js';
 import { HttpError, createLimiter } from './util.js';
 import { workRoutes } from './works.js';
 
@@ -25,10 +25,10 @@ export function createApp(config, existingDb = null) {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
 
-    // 预检请求放行只读公共接口与原版 OTA 热更接口
+    // 只为公共作品与原件索引放行预检请求
     if (
       req.method === 'OPTIONS' &&
-      (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/') || pathname.startsWith('/api/audio/') || pathname.startsWith('/api/originals/'))
+      (pathname.startsWith('/api/works/') || pathname.startsWith('/api/images/') || pathname.startsWith('/api/audio/') || pathname === '/api/originals/current')
     ) {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
@@ -111,6 +111,8 @@ export function createApp(config, existingDb = null) {
           const payload = Buffer.from(JSON.stringify({ error: code, message, ...(err.extra || {}) }), 'utf8');
           res.writeHead(status, {
             ...baseHeaders(),
+            // 只继承公共接口已授予的跨域读取权限，不转发敏感头或成功响应的缓存策略。
+            ...(ctx.headers['Access-Control-Allow-Origin'] === '*' ? {'Access-Control-Allow-Origin':'*'} : {}),
             'Content-Type': 'application/json; charset=utf-8',
             'Content-Length': payload.length,
             'Cache-Control': 'no-store',
@@ -138,7 +140,7 @@ export function createApp(config, existingDb = null) {
     // 本地开场建档与视觉方案预览页（仅本机生成预览时存在，放行内联与 data: 脚本及同源工坊 iframe）
     if (pathname === '/opening-preview.html' || /^\/design-[123]\.html$/.test(pathname)) {
       const previewCsp =
-        "default-src 'self'; script-src 'self' 'unsafe-inline' data:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://birdimage.kdns.fr; connect-src 'self'; font-src 'self' data:; frame-src 'self'";
+        "default-src 'self'; script-src 'self' 'unsafe-inline' data:; style-src 'self' 'unsafe-inline'; " + mediaCsp + "; connect-src 'self'; font-src 'self' data:; frame-src 'self'";
       if (serveStaticFile(res, config.staticRoot, pathname.slice(1), { 'Content-Security-Policy': previewCsp })) return;
     }
     // 前端静态资源

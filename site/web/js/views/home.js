@@ -71,7 +71,6 @@ export async function renderHome(container, state) {
   }
 
   const items = (res.items || res.works || []).filter(w => !hide || !intimate(w));
-  const installedMap = state.hostStatus?.installed || {};
 
   const chip = (label, values, selected) => `<a class="ws-chip ${selected ? 'is-active' : ''}" data-nav
     href="${esc(buildHref(path, { ...params, ...values }))}">${esc(label)}</a>`;
@@ -135,7 +134,6 @@ export async function renderHome(container, state) {
     .map((w, idx) => {
       const vis = enrichWorkVisual(w);
       const masked = intimate(w);
-      const inst = installedMap[w.id];
       const hasCompanionWb = w.section === 'spirit' && Array.isArray(w.kinds) && w.kinds.includes('entry');
       const kindLabel = hasCompanionWb ? '角色 · 含世界书' : SECTION_LABEL[w.section] || '作品';
       const summary = w.summary || formatFallbackSummary(w);
@@ -144,19 +142,10 @@ export async function renderHome(container, state) {
       const feature = w.featured ? '<span class="ws-pick">精选</span>' : '';
       const isTransparentStandee = String(w.cover || '').startsWith('/art/opening-preview/');
 
-      let badge = '';
-      if (inst) {
-        const hasUpdate = Number(w.version) > Number(inst.version || 0);
-        badge = hasUpdate
-          ? `<span class="ws-card-badge is-code">可更新 v${w.version}</span>`
-          : `<span class="ws-card-badge is-installed">已导入</span>`;
-      } else if (w.codeFlag === 'remote') {
-        badge = `<span class="ws-card-badge is-remote">含外链</span>`;
-      } else if (w.codeFlag === 'code') {
-        badge = `<span class="ws-card-badge is-code">含脚本</span>`;
-      }
-
-      if (masked) badge = '<span class="ws-card-badge">亲密内容 · 已遮罩</span>';
+      const badge = masked ? '<span class="ws-card-badge">亲密内容 · 已遮罩</span>'
+        : `<span data-work-badge="${esc(w.id)}" data-version="${esc(w.version)}">${w.codeFlag === 'remote'
+          ? '<span class="ws-card-badge is-remote">含外链</span>' : w.codeFlag === 'code'
+          ? '<span class="ws-card-badge is-code">含脚本</span>' : ''}</span>`;
       if (useHeroFirst && idx === 0) {
         return `
           <article class="ws-hero-card${masked ? ' ws-masked' : ''}" style="--sp-c:${vis.color}">
@@ -217,6 +206,15 @@ export async function renderHome(container, state) {
 
   container.innerHTML = `${subbarHtml}<div class="ws-bento">${cardsHtml}</div>${pagerHtml}`;
   bindFilters();
+  return installed => {
+    for (const badge of container.querySelectorAll('[data-work-badge]')) {
+      const item = installed[badge.dataset.workBadge];
+      if (!item) continue;
+      const update = Number(badge.dataset.version) > Number(item.version || 0);
+      badge.className = 'ws-card-badge ' + (update ? 'is-code' : 'is-installed');
+      badge.textContent = update ? '可更新 v' + badge.dataset.version : '已导入';
+    }
+  };
 }
 
 function formatFallbackSummary(w) {

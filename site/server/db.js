@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS originals (
   card_id TEXT NOT NULL REFERENCES cards(id),
   label TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
-  ota_json TEXT,
   is_current INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
@@ -199,7 +198,6 @@ export function openDb(file) {
     return true;
   };
   tx(db, () => {
-    addColumn('originals', 'ota_json', 'TEXT');
     addColumn('users', 'custom_name', 'INTEGER NOT NULL DEFAULT 0');
     addColumn('login_handoffs', 'bind_provider_hash', 'TEXT');
     addColumn('works', 'tags', "TEXT NOT NULL DEFAULT '[]'");

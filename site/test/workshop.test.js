@@ -11,7 +11,7 @@ import { BUILTIN_AVATARS, BUILTIN_SPIRITS } from '../shared/card-catalog.js';
 import { PartError, checkTargetGuard, normalizeSpirit, sanitizeDraftForPublish } from '../shared/parts.js';
 import { createApp } from '../server/app.js';
 import { loadConfig } from '../server/config.js';
-import { importOriginal } from '../server/original.js';
+import { importOriginal, originalRowsFromCard } from '../server/original.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const siteRoot = resolve(__dirname, '..');
@@ -311,17 +311,7 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
   assert.ok(fireflyBundle.images[imgUp.hash], '导入包应携带角色方形头像供酒馆落盘');
   assert.equal(fireflyBundle.images[coverUp.hash], undefined, '纯展示用的大尺寸封面海报不应塞入酒馆聊天缓存');
 
-  // 9. 官方主卡 OTA 热更检测与增量差分计算
-  const otaSame = await fetch(`${base}/api/originals/ota-check?cardVer=1.6.0-test`).then(r => r.json());
-  assert.equal(otaSame.hasUpdate, false, '同版本客户端不应误报有热更');
-
-  const fullInitialOta = await fetch(`${base}/api/originals/ota-bundle`).then(r => r.json());
-  const clientHashes = {
-    entries: Object.fromEntries(fullInitialOta.entries.map(e => [e.name, e.hash])),
-    regexes: Object.fromEntries(fullInitialOta.regexes.map(r => [r.id, r.hash])),
-    scripts: Object.fromEntries(fullInitialOta.scripts.map(s => [s.id, s.hash])),
-  };
-
+  // 站长只更新对照索引，不向工坊客户端发布主卡。
   // 站长上传 v1.9.0 原版卡（仅修改 1 条世界书、1 条脚本，并附带全部 4 条脚本含 dal-workshop-v1）
   const nextCard = makeMiniOriginalCard();
   nextCard.data.character_version = '1.9.0';
@@ -348,59 +338,14 @@ test('工坊全链路 API：免登录浏览/短中文搜索/拉取导入包 + �
     },
     body: Buffer.from(JSON.stringify(nextCard), 'utf8'),
   }).then(r => r.json());
-  assert.equal(adminUpRes.otaVersion, '1.9.0');
   assert.equal(adminUpRes.label, 'v1.9.0');
   assert.ok(adminUpRes.partCount > 0);
 
-  const otaNew = await fetch(`${base}/api/originals/ota-check?cardVer=1.8.0`).then(r => r.json());
-  assert.equal(otaNew.hasUpdate, true);
-  assert.equal(otaNew.current.label, 'v1.9.0');
-  assert.equal(otaNew.current.cardName, nextCard.data.name);
-  assert.equal(otaNew.current.worldName, nextCard.data.extensions.world);
-  assert.equal(otaNew.current.note, '新增十香插画与面板热修');
-
-  const deltaRes = await fetch(`${base}/api/originals/ota-bundle`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ hashes: clientHashes }),
-  }).then(r => r.json());
-  assert.equal(deltaRes.deltaCounts.entries, 1, '未改动的另外 2 条世界书不应重复下发');
-  assert.equal(deltaRes.deltaCounts.regexes, 0, '未改动的局部正则不应下发');
-  assert.equal(deltaRes.deltaCounts.scripts, 2, '应精准下发改动的面板脚本与新增/更新的工坊脚本');
-  assert.equal(deltaRes.entries[0].name, '[角色] 时崎狂三');
-  assert.equal(deltaRes.entries.some(e => e.name === '[本局] 玩家资料'), false, '绝不下发 [本局] 存档槽');
-
-  // 10. 玩家曾热更到 1.9.0 后手动还原旧世界书（clientHashes 仍为 1.6.0-test 官方哈希）→ POST ota-check 必须检测并解锁重新同步
-  const restoreCheck = await fetch(`${base}/api/originals/ota-check`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cardVer: '1.9.0', hashes: clientHashes }),
-  }).then(r => r.json());
-  assert.equal(restoreCheck.hasUpdate, true, '手动还原旧世界书后，即使台账版本为 1.9.0 也应重新解锁热更');
-  assert.equal(restoreCheck.manualRestoreDetected, true);
-
-  // 11. 玩家在 1.9.0 最新世界书基础上自行手改了 1 条条目 → 不应误报版本回退，且差分包应标记 likelyUserModified
-  const latestBundle = await fetch(`${base}/api/originals/ota-bundle`).then(r => r.json());
-  const handEditedHashes = {
-    entries: Object.fromEntries(latestBundle.entries.map(e => [e.name, e.hash])),
-    regexes: Object.fromEntries(latestBundle.regexes.map(r => [r.id, r.hash])),
-    scripts: Object.fromEntries(latestBundle.scripts.map(s => [s.id, s.hash])),
-  };
-  handEditedHashes.entries['[角色] 时崎狂三'] = 'f'.repeat(64);
-  const editedCheck = await fetch(`${base}/api/originals/ota-check`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cardVer: '1.9.0', hashes: handEditedHashes }),
-  }).then(r => r.json());
-  assert.equal(editedCheck.hasUpdate, false, '仅手改条目不应误报发现新版本');
-  assert.equal(editedCheck.driftCounts?.userModifiedEntries, 1);
-
-  const editedDelta = await fetch(`${base}/api/originals/ota-bundle`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cardVer: '1.9.0', hashes: handEditedHashes }),
-  }).then(r => r.json());
-  assert.equal(editedDelta.entries[0]?.likelyUserModified, true);
+  const latest = await fetch(`${base}/api/originals/current`).then(r => r.json());
+  assert.equal(latest.original.label,adminUpRes.label);
+  assert.equal(latest.original.note,'新增十香插画与面板热修');
+  assert.equal(latest.parts.length,adminUpRes.partCount);
+  assert.ok(!latest.parts.some(p=>p.key==='dal-workshop-v1'||p.data));
 });
 
 test('工坊发布只带当前选择，私用昵称与弃稿留在本机，显式起名与选中正文保留',()=>{
@@ -428,4 +373,21 @@ test('内置头像目录每个预览都能读取，文件指纹与主卡标识�
     }catch{bad.push(avatar.key)}
   }
   assert.deepEqual(bad,[]);
+});
+
+test('P21 工坊不提取或改写独立更新入口，原件索引跳过改名的本局槽且保留后续编号',()=>{
+  for (const op of ['add','replace','disable']) {
+    assert.throws(()=>checkTargetGuard('script',op,'dal-updater-v1'),PartError);
+    assert.throws(()=>checkTargetGuard('script',op,'其他','约战 · 在线更新'),PartError);
+  }
+  const card=makeMiniOriginalCard();
+  card.data.character_book.entries[2].comment='自定义本局名称';
+  card.data.extensions.tavern_helper.scripts.push({type:'folder',scripts:[
+    {id:'dal-updater-v1',name:'改名的入口',content:'// update',enabled:true},
+    {id:'other',name:'约战 · 在线更新',content:'// update',enabled:true},
+  ]});
+  const {rows}=originalRowsFromCard(card);
+  assert.equal(rows.some(row=>['dal-updater-v1','other','自定义本局名称'].includes(row.key)),false);
+  assert.equal(rows.find(row=>row.key==='[演出] 正文插画演出').alt_key,'220');
+  assert.ok(rows.some(row=>row.key==='dal-panel-terminal-v2'));
 });

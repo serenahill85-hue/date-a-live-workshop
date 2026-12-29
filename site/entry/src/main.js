@@ -1,15 +1,16 @@
 // 角色卡第 4 条内置脚本《约会大作战 · 创意工坊》总入口：
 // 关键原则：
 // 1) 绝不在运行期调用 replaceScriptButtons（按钮已在脚本 JSON 静态声明；运行期改写会触发 16MB 角色扩展写回与脚本无限重载卡死）
-// 2) 浮层 DOM 与 iframe 按需挂载，普通进卡不创建，热更脚本重载后可续接刚才的更新页
+// 2) 浮层 DOM 与 iframe 按需挂载，普通进卡不创建
 // 3) 跨设备头像缓存回填延迟在空闲时执行，进卡零主线程阻塞；脚本卸载/切换聊天时完整拆掉监听与浮层
-import { partImageHashes, sanitizeDraftForPublish } from '../../shared/parts.js';
+import { sanitizeDraftForPublish } from '../../shared/parts.js';
 import { attachHostBridge, importBundle } from './bridge.js';
 import { executeUninstallWork, setWorkPaused } from './core.js';
 import { exportWork } from './bundle.js';
 import { createEventBinder, createStHost } from './host.js';
-import { applyRuntimeMediaHooks, hydrateMissingPhoneBlobs, imageUrl, persistPhoneImage } from './media.js';
-import { checkOfficialOta, getOtaStatus, resolveEffectiveCardVersion, rollbackOfficialOta } from './ota.js';
+import { installBackHandler } from '../../shared/back-chain.js';
+import { applyRuntimeMediaHooks, avatarHashes, hydrateMissingPhoneBlobs } from './media.js';
+import { clearRecord, migrateWorks } from './management.js';
 import { deleteSaveSlot, loadSavesStore, upsertSaveSlot } from './saves.js';
 import { loadSpiritLibrary, removeLibrarySpiritById, upsertLibrarySpirit } from './spirits.js';
 import { loadCurrentLedger } from './store.js';
@@ -32,11 +33,10 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
   let overlay = null;
   let detachBridge = null;
   let hydrateTimer = null;
-  let resumedOta = null;
-  const updates = {official:false, works:false};
-  function setUpdates(available, key) {
-    if (updates[key] === Boolean(available)) return;
-    updates[key] = Boolean(available);
+  let updates = false;
+  function setUpdates(available) {
+    if (updates === Boolean(available)) return;
+    updates = Boolean(available);
     const win = host.win;
     if (win.CustomEvent) win.dispatchEvent(new win.CustomEvent('dal-workshop-update'));
   }
@@ -49,24 +49,26 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
         if (bookName && (await host.getCharBookNames()).primary !== bookName) throw new Error('主书已切换，请重新打开管理页。');
         const { workId } = payload;
         if (action === 'export') return exportWork(host, workId);
-        if (action === 'rollback') await rollbackOfficialOta(host, bookName);
+        let report;
+        if (action === 'migrate') report = await migrateWorks(host,overlay,bookName,payload.source);
+        if (action === 'clearRecord') await clearRecord(host,overlay,bookName,workId);
         if (action === 'pause') await setWorkPaused(host, workId, payload.paused);
         if (action === 'uninstall') {
           if (!await overlay.confirmArmed({
             title:'卸载并还原', summaryLines:['将移除这件作品的生效内容，恢复下层和原件。'], actionLabel:'确认卸载'
           })) return;
+          if (bookName !== (await host.getCharBookNames()).primary) throw new Error('主书已切换，请重新确认。');
           await executeUninstallWork(host, workId);
         }
         if (action === 'import') {
           const result = await importBundle(host, overlay, payload.bundle, payload.selectedOrds);
           if (result.cancelled) return;
         }
-        await overlay?.renderOfflineManager(await loadCurrentLedger(host));
+        await overlay?.renderOfflineManager(await loadCurrentLedger(host),report);
       },
     });
     detachBridge = attachHostBridge(host, overlay, {
       siteOrigin: SITE_ORIGIN,
-      resumedOta,
       setUpdates,
       getPendingPublishDraft: () => pendingPublishDraft,
       clearPendingPublishDraft: () => {
@@ -76,15 +78,17 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     return overlay;
   }
 
-  // 沙箱卸载时网页浮层也会销毁。只为刚刚写入本书的热更重新打开已导入页。
   async function initialize() {
     const ledger = await loadCurrentLedger(host);
     if (stopped) return;
     applyRuntimeMediaHooks(host, ledger);
+    const { slots, last } = loadSavesStore(host);
     const hashesToHydrate = [
       ...(ledger.avatars?.extras || []).map(a => a.hash),
       ...Object.values(ledger.installed || {}).filter(item=>!item.paused)
-        .flatMap(item=>(item.parts || []).flatMap(p=>partImageHashes(p.kind,p.data))),
+        .flatMap(item=>avatarHashes(item.parts || [])),
+      // 作品清单只留存档在备份书里的编号，实际头像随开局草稿保存。
+      ...avatarHashes([...slots, last].map(data => ({ kind: 'save', data }))),
       ...loadSpiritLibrary(host)
         .map(s => String(s.spirit?.avatar || '').replace(/^avatar:/, ''))
         .filter(h => /^[0-9a-f]{64}$/i.test(h)),
@@ -93,27 +97,6 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
       hydrateTimer = setTimeout(() => {
         hydrateMissingPhoneBlobs(host, hashesToHydrate).catch(() => {});
       }, 3000);
-    }
-
-    const resume = host.win.__DAL_OTA_RESUME__;
-    if (resume) {
-      delete host.win.__DAL_OTA_RESUME__;
-      const committed = resume.result?.restoredVersion
-        ? resume.result.restoredVersion === resolveEffectiveCardVersion(host, ledger)
-        : resume.result?.appliedVersion && resume.result.appliedVersion === ledger.ota?.appliedVersion;
-      if (committed && resume.bookName === ledger.bookName && Date.now() - resume.at < 30_000) {
-        resumedOta = { ...resume.result, bookName: resume.bookName };
-        if (!overlay) api.open({ path: '/imports' });
-      }
-      return;
-    }
-
-    // 旧入口没有重载标记，第 1 步可能只有脚本快照。连续在同一本书启动只查一次。
-    if (!ledger.bookName || host.win.__DAL_OTA_CHECKED_BOOK__ === ledger.bookName || !host.api('getWorldbookNames')) return;
-    host.win.__DAL_OTA_CHECKED_BOOK__ = ledger.bookName;
-    const status = await getOtaStatus(host, ledger);
-    if (!stopped && !overlay && status?.updaterOnly && Date.now() - status.savedAt < 60_000) {
-      api.open({ path: '/imports' });
     }
   }
 
@@ -139,9 +122,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     },
     back: () => overlay?.back() || false,
     isOpen: () => Boolean(overlay?.isOpen()),
-    hasUpdates: () => updates.official || updates.works,
-    persistImage: blob => persistPhoneImage(host, blob),
-    imageUrl,
+    hasUpdates: () => updates,
     getSeats: () => getSeats(host),
     joinSpirit: (libId, slot) => changeSeat(host, slot, String(libId || '')),
     leaveSpirit: slot => changeSeat(host, slot, null),
@@ -151,12 +132,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     getSaves: () => loadSavesStore(host),
     saveSlot: opts => upsertSaveSlot(host, opts),
     deleteSlot: slotId => deleteSaveSlot(host, slotId),
-    getEffectiveVersion: () => resolveEffectiveCardVersion(host),
-    async checkOta() {
-      const status = await checkOfficialOta(host, SITE_ORIGIN);
-      setUpdates(status.hasUpdate, 'official');
-      return status;
-    },
+    getEffectiveVersion: () => host.currentCardVersion(),
   };
 
   host.win.DALWorkshop = api;
@@ -170,16 +146,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     }
   } catch {}
 
-  // 工坊、剧场与手机共用同一个返回入口，避免脚本重载后串起已销毁的处理器。
-  const prevBack = host.win.__TAURITAVERN_HANDLE_BACK__;
-  function handleBack(...args) {
-    if (api.isOpen()) return api.back();
-    if (host.win.__DAL_PANEL_V2_INSTANCE__?.panel?.back?.()) return true;
-    return typeof prevBack === 'function' ? prevBack.apply(host.win,args) : false;
-  }
-  if (host.isTauri || typeof prevBack === 'function') {
-    try { host.win.__TAURITAVERN_HANDLE_BACK__ = handleBack; } catch {}
-  }
+  const detachBack = installBackHandler(host.win,20,()=>api.isOpen() && api.back());
   let stopped = false;
   const cleanup = () => {
     if (stopped) return;
@@ -193,10 +160,7 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     overlay?.destroy();
     overlay = null;
     try {
-      if (host.win.__TAURITAVERN_HANDLE_BACK__ === handleBack) {
-        if (prevBack) host.win.__TAURITAVERN_HANDLE_BACK__ = prevBack;
-        else delete host.win.__TAURITAVERN_HANDLE_BACK__;
-      }
+      detachBack();
       if (host.win.__DAL_WORKSHOP_CLEANUP__ === cleanup) delete host.win.__DAL_WORKSHOP_CLEANUP__;
       if (host.win.DALWorkshop === api) delete host.win.DALWorkshop;
     } catch {}

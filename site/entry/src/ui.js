@@ -5,7 +5,7 @@
 // 4) iframe 严格沙箱隔离（禁止 top-navigation），15 秒连不上自动切换本地应急卸载面板
 
 import { KIND_LABEL, OP_LABEL } from '../../shared/parts.js';
-import { getOtaStatus } from './ota.js';
+import { managementInfo } from './management.js';
 
 const WATCHDOG_MS = 15_000;
 
@@ -18,7 +18,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
   hostEl.setAttribute('data-dal-workshop', '');
   const supportsPopover = typeof hostEl.showPopover === 'function';
   hostEl.style.cssText =
-    'position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;z-index:2147483647';
+    'position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;z-index:5300';
   if (supportsPopover) {
     hostEl.setAttribute('popover', 'manual');
   }
@@ -39,7 +39,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
       margin: 0;
       padding: 0;
       border: 0;
-      z-index: 2147483647;
+      z-index: 5300;
       font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     *, *::before, *::after { box-sizing: border-box; }
@@ -287,32 +287,24 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     }
   }
 
-  async function renderOfflineManager(ledger) {
+  async function renderOfflineManager(ledger,report) {
     iframe.style.display = 'none';
     offlineBox.classList.add('is-visible');
     const list = Object.values(ledger.installed || {});
-    const status = await getOtaStatus(host, ledger);
-    const otaInfo = status?.canRollback ? status : null;
+    const {migration,missingBackups,warning} = await managementInfo(host,ledger);
     offlineBox.innerHTML = `
-      <div data-off-error role="alert">${escHtml(status?.backupWarning)}</div>
+      <div data-off-error role="alert">${escHtml(warning || '')}</div>
       <h3>本地应急管理</h3>
-      <p>无需连接工坊，在当前酒馆管理扩展和回退热更。</p>
+      <p>离线时可用本机已有的作品包和备份。</p>
       <div style="margin-bottom:16px">
         <input type="file" accept=".json,application/json" data-off-file hidden>
         <button type="button" class="bar-btn" data-off-pick>导入本地作品包 (.json)</button>
       </div>
       <div data-off-preview></div>
-      ${
-        otaInfo
-          ? `<div style="padding:12px;border:1px solid rgba(157,128,65,0.42);background:#faf6eb;border-radius:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px">
-              <div>
-                <div style="font-weight:600">官方主卡热更：${escHtml(otaInfo.pendingRecovery ? '上次写入未完成' : otaInfo.appliedLabel || otaInfo.appliedVersion)}</div>
-                <div style="font-size:12px;color:#6e685c">热更前版本：v${escHtml(otaInfo.prevVersion || '')}</div>
-              </div>
-              <button type="button" class="bar-btn" data-off-ota-rb style="color:#b42318">${otaInfo.pendingRecovery ? '恢复未完成的写入' : '回退至热更前'}</button>
-            </div>`
-          : ''
-      }
+      ${migration ? `<p>「${escHtml(migration.source)}」有 ${migration.count} 件作品可以检查。</p>
+        <button type="button" class="bar-btn" data-off-migrate>一键迁移同步上一版作品</button>` : ''}
+      ${report && !report.cancelled ? `<div role="status">已迁移 ${report.count} 件。
+        ${report.failures.map(msg=>`<p>${escHtml(msg)}</p>`).join('')}</div>` : ''}
       ${
         list.length
           ? list
@@ -324,7 +316,9 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
               <div class="off-actions">
                 <button type="button" class="bar-btn" data-off-pause="${escHtml(it.workId)}">${it.paused ? '启用' : '暂停'}</button>
                 <button type="button" class="bar-btn" data-off-export="${escHtml(it.workId)}">导出本地包</button>
-                <button type="button" class="bar-btn danger" data-off-uninst="${escHtml(it.workId)}">卸载并还原</button>
+                ${missingBackups.includes(it.workId)
+                  ? `<span>缺少原件备份</span><button type="button" class="bar-btn danger" data-off-clear="${escHtml(it.workId)}">仅清记录</button>`
+                  : `<button type="button" class="bar-btn danger" data-off-uninst="${escHtml(it.workId)}">卸载并还原</button>`}
               </div>
             </div>`,
               )
@@ -344,8 +338,11 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
       offlineBox.classList.remove('is-visible');
       iframe.style.display = 'block';
     });
-    offlineBox.querySelector('[data-off-ota-rb]')?.addEventListener('click', () =>
-      runOffline('rollback', ledger.bookName));
+    if (migration) offlineBox.querySelector('[data-off-migrate]')?.addEventListener('click', () =>
+      runOffline('migrate',ledger.bookName,{source:migration.source}));
+    offlineBox.querySelectorAll('[data-off-clear]').forEach(btn => {
+      btn.onclick = () => runOffline('clearRecord',ledger.bookName,{workId:btn.dataset.offClear});
+    });
     const picker = offlineBox.querySelector('[data-off-file]');
     const preview = offlineBox.querySelector('[data-off-preview]');
     offlineBox.querySelector('[data-off-pick]')?.addEventListener('click', () => picker.click());
@@ -456,7 +453,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     return true;
   }
   const onKeydown = e => {
-    if (!isOpen || e.key !== 'Escape' || e.isComposing) return;
+    if (!isOpen || e.key !== 'Escape' || e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
     e.stopImmediatePropagation();
     e.preventDefault();
     if (!e.repeat) back();

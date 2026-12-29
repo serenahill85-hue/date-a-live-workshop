@@ -1,5 +1,5 @@
 // 内容仅在卡内比较。发布台先拿选项名，作者勾选后才取对应原文和图片。
-import { PROTECTED_OPENING_UIDS, OPENING_REGEX_ID } from '../../shared/card-catalog.js';
+import { PROTECTED_OPENING_UIDS } from '../../shared/card-catalog.js';
 import { normalizeEntry, normalizeRegex, oneLine, partName, workHashInput } from '../../shared/parts.js';
 import { sha256Hex } from '../../shared/digest.js';
 import { incomingPart } from './bundle.js';
@@ -7,13 +7,6 @@ import { collectMedia } from './media.js';
 import { loadSavesStore } from './saves.js';
 import { loadSpiritLibrary } from './spirits.js';
 import { loadCurrentLedger } from './store.js';
-
-function originalHash(kind, data) {
-  if (kind === 'regex' && data.id === OPENING_REGEX_ID) {
-    data = {...data, replace_string:data.replace_string.replace(/预览版 · 开场建档<\/title>/, ' · 开场建档</title>')};
-  }
-  return sha256Hex(workHashInput(kind,data));
-}
 
 async function available(host) {
   const ledger = await loadCurrentLedger(host);
@@ -29,15 +22,14 @@ async function available(host) {
   function compare(kind, data) {
     const key = kind === 'entry' ? data.name : data.id;
     if (installed.some(r=>r.kind === kind && (r.targetKey === key || r.id && r.id === key || r.name === key))) return;
-    const updated = ledger.ota?.sourceHashes?.[kind + ':' + key];
-    const original = updated || baseline?.[kind]?.[key];
-    if (original && original === (updated ? sha256Hex(workHashInput(kind,data)) : originalHash(kind,data))) return;
+    const original = baseline?.[kind]?.[key];
+    if (original && original === sha256Hex(workHashInput(kind,data))) return;
     add(kind, data, original ? 'replace' : 'add', original ? key : '');
   }
   if (bookName) {
     for (const row of await host.ensureWorldbook(bookName)) {
       if (PROTECTED_OPENING_UIDS.has(Number(row.uid)) || /^(?:\[本局\]|\[手改留档\]|【(?:卸载|热更回退|旧版手改)留档】)/.test(String(row.name || '').trim())) continue;
-      if (!baseline && !ledger.ota?.sourceHashes?.['entry:' + row.name] && row.extra?.dal?.book_id === 'dal-card-worldbook') continue;
+      if (!baseline && row.extra?.dal?.book_id === 'dal-card-worldbook') continue;
       compare('entry', normalizeEntry(row));
     }
   }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { WORKSHOP_SCHEMA } from '../shared/ai-protocol.js';
 import { MAX_AUDIO_BYTES, isAudioFile } from '../shared/audio.js';
+import { MEDIA_ORIGINS } from '../shared/media-origins.js';
 import { BUILTIN_AVATARS } from '../shared/card-catalog.js';
 import { analyzeCode } from '../shared/codeflags.js';
 import { compareParsedUpload, originalPartsIndex } from '../shared/compare.js';
@@ -241,4 +242,24 @@ test('本地 JSON 比对与远端一致，保留正则行级原文且拒绝伪�
   await bad({ kind: 'entry', op: 'replace', targetKey: '原条目', data: { name: '[本局] 原创NPC 2' } });
   await bad({ kind: 'script', op: 'replace', targetKey: 'sample', data: { id: 'dal-workshop-v1', name: '普通脚本' } });
   assert.throws(() => parseJsonUpload({ entries: [{ uid: 269, comment: '改过名字', content: '玩家内容' }] }), PartError);
+});
+
+test('工坊和开场预览的图片与音频 CSP 均只使用同步来源，不放行全部 HTTPS',async t=>{
+  const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const staticRoot=mkdtempSync(join(tmpdir(),'dal-media-csp-'));
+  t.after(()=>rmSync(staticRoot,{recursive:true,force:true}));
+  for (const file of ['index.html','opening-preview.html']) writeFileSync(join(staticRoot,file),'test');
+  const {base}=await workshop(t,{staticRoot});
+  const origins=[...new Set(Object.values(MEDIA_ORIGINS).map(url=>new URL(url).origin))];
+  for (const route of ['/','/opening-preview.html']) {
+    const res=await fetch(base+route,{headers:{connection:'close'}});
+    assert.equal(await res.text(),'test');
+    const csp=res.headers.get('content-security-policy').split(';').map(s=>s.trim());
+    for(const kind of ['img-src','media-src']) {
+      const values=csp.find(s=>s.startsWith(kind+' ')).split(/\s+/).slice(1);
+      assert.deepEqual(values.filter(s=>!["'self'",'blob:','data:'].includes(s)),origins);
+    }
+    assert.equal(csp.find(s=>s.startsWith('script-src ')).includes("'unsafe-inline'"), route!=='/');
+  }
 });

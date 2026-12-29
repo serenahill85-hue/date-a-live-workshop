@@ -62,14 +62,14 @@ if (embedded && window.parent && window.parent !== window) {
       }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
     }
     window.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat || dialog?.open) return;
+      if (event.key !== 'Escape' || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented || event.isComposing || event.repeat || dialog?.open) return;
       event.preventDefault();
       callHost('close', {}, 2000).catch(() => {});
     });
   }
 }
 
-export function callHost(action, payload = {}, timeoutMs = 45_000, recoverFromStatus = null) {
+export function callHost(action, payload = {}, timeoutMs = 45_000) {
   if (!embedded || !window.parent || window.parent === window) {
     return Promise.reject(new Error('请在酒馆角色卡封面点击「创意工坊」打开后再执行此操作'));
   }
@@ -80,42 +80,43 @@ export function callHost(action, payload = {}, timeoutMs = 45_000, recoverFromSt
     const id = requestId();
     // 仅向可精确指定来源的父窗口传递端口。原生自定义协议沿用其父窗口校验。
     const channel = !customSchemeHost && typeof MessageChannel === 'function' ? new MessageChannel() : null;
-    let probe;
+    let timer, armedAt;
+    let remaining = timeoutMs, paused = false;
+    function resumeTimers() {
+      armedAt = Date.now();
+      timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('等待酒馆响应超时'));
+      }, remaining);
+    }
     function cleanup() {
       pending.delete(id);
       clearTimeout(timer);
-      clearTimeout(probe);
       channel?.port1.close();
     }
-    // 入口脚本热重载时会丢失原端口。只读回同一张卡的状态，绝不重发写请求。
-    async function checkResult() {
-      const status = await callHost('status', { otaProbe: true }, 1800).catch(() => null);
-      if (!pending.has(id)) return;
-      const result = status && recoverFromStatus(status);
-      if (result) {
-        cleanup();
-        resolve(result);
-      } else {
-        probe = setTimeout(checkResult, 2000);
-      }
-    }
     function receive(msg) {
-      if (!msg || msg.ns !== 'dal-workshop' || msg.dir !== 'res' || msg.id !== id || typeof msg.ok !== 'boolean') return;
-      if (!pending.has(id)) return;
+      if (!msg || msg.ns !== 'dal-workshop' || msg.id !== id || !pending.has(id)) return;
+      if (msg.dir === 'confirm' && typeof msg.waiting === 'boolean') {
+        if (paused === msg.waiting) return;
+        paused = msg.waiting;
+        if (paused) {
+          remaining = Math.max(0, remaining - Math.max(0, Date.now() - armedAt));
+          clearTimeout(timer);
+        } else resumeTimers();
+        return;
+      }
+      if (msg.dir !== 'res' || typeof msg.ok !== 'boolean') return;
       cleanup();
       if (msg.ok) resolve(msg.result);
       else reject(new Error(msg.error || '酒馆入口执行失败'));
     }
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(recoverFromStatus ? '暂未确认写入结果。请刷新酒馆后重开工坊，检查当前版本。' : '等待酒馆响应超时'));
-    }, timeoutMs);
     pending.set(id, receive);
+    resumeTimers();
     if (channel) channel.port1.onmessage = event => receive(event.data);
     const targetOrigin = customSchemeHost ? '*' : expectedHostOrigin;
     try {
-      window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload }, targetOrigin, channel ? [channel.port2] : []);
-      if (recoverFromStatus) probe = setTimeout(checkResult, 2000);
+      window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload, pauseForConfirmation:true },
+        targetOrigin, channel ? [channel.port2] : []);
     } catch (error) {
       channel?.port2.close();
       cleanup();
