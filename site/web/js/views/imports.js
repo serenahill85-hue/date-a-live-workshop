@@ -9,12 +9,15 @@ import { checkWorkUpdates } from '../lib/work-updates.js';
 import { authorLink, intimate, isHidden } from '../lib/gallery.js';
 
 async function syncMeSilently() {
-  if (!authState.user) return;
+  const account=authState.user;
+  if (!account) return;
   try {
     const res = await api('/api/me');
-    authState.user = res.user || null;
+    if(authState.user!==account || !res.user)return;
+    authState.user = res.user;
     authState.works = res.works || [];
     authState.likes = res.likes || [];
+    return true;
   } catch {}
 }
 
@@ -22,8 +25,6 @@ export async function renderImports(container, appCtx, {report = null} = {}) {
   await appCtx.refreshHostStatus();
   if (appCtx.isRouteStale?.()) return;
   appCtx.renderChrome?.();
-  if (authState.user) await syncMeSilently();
-  if (appCtx.isRouteStale?.()) return;
 
   const installedObj = appCtx.hostStatus?.installed || {};
   const installedList = Object.values(installedObj);
@@ -121,33 +122,14 @@ export async function renderImports(container, appCtx, {report = null} = {}) {
         ${
           authState.user
             ? `
-              <div style="font-size:13px;color:var(--ink-2);font-weight:500">我发布的作品 (${authState.works.length})</div>
-              ${
-                authState.works.length
-                  ? `<div class="ws-list-rows">
-                      ${authState.works
-                        .map(
-                          w => `
-                        <div class="ws-list-item">
-                          <div>
-                            <a data-nav href="${esc(buildHref(`/w/${w.id}`))}" style="font-weight:500">${esc(w.title)}</a>
-                            <span style="font-size:12px;color:var(--ink-3);margin-left:8px">v${w.version} · ${w.status === 'published' ? '公开中' : w.status === 'removed' ? '管理员下架' : '作者撤回'} · ${w.downloads} 导入</span>
-                            ${w.status === 'removed' && w.removedReason ? `<p class="ws-muted">${esc(w.removedReason)}</p>` : ''}
-                          </div>
-                          ${w.status === 'removed' && authState.user.role !== 'admin' ? '<span class="ws-muted">待管理员恢复</span>' : `<a data-nav href="${esc(buildHref(`/w/${w.id}/edit`))}" class="btn">${w.status==='withdrawn'?'重新发布':'更新'}</a>`}
-                        </div>`,
-                        )
-                        .join('')}
-                    </div>`
-                  : `<div style="color:var(--ink-3);font-size:13px">暂未发布作品。</div>`
-              }
-
+              <div id="myPublished"></div>
               <div id="myLikes"></div>`
             : `<div style="color:var(--ink-3);font-size:13px">浏览与导入无需登录；登录后可发布作品、管理版本和同步点赞列表。</div>`
         }
       </section>
     </div>`;
 
+  const published = $('#myPublished',container);
   const likes = $('#myLikes', container);
   if (likes) {
     const showLikes = () => {
@@ -159,7 +141,34 @@ export async function renderImports(container, appCtx, {report = null} = {}) {
           </div>`).join('')}</div>`
         : '<span class="ws-muted">暂无可显示的作品。</span>'}`;
     };
-    showLikes();
+    function showCreator() {
+      published.innerHTML=`
+        <div style="font-size:13px;color:var(--ink-2);font-weight:500">我发布的作品 (${authState.works.length})</div>
+        ${
+          authState.works.length
+            ? `<div class="ws-list-rows">
+                ${authState.works
+                  .map(
+                    w => `
+                  <div class="ws-list-item">
+                    <div>
+                      <a data-nav href="${esc(buildHref(`/w/${w.id}`))}" style="font-weight:500">${esc(w.title)}</a>
+                      <span style="font-size:12px;color:var(--ink-3);margin-left:8px">v${w.version} · ${w.status === 'published' ? '公开中' : w.status === 'removed' ? '管理员下架' : '作者撤回'} · ${w.downloads} 导入</span>
+                      ${w.status === 'removed' && w.removedReason ? `<p class="ws-muted">${esc(w.removedReason)}</p>` : ''}
+                    </div>
+                    ${w.status === 'removed' && authState.user.role !== 'admin' ? '<span class="ws-muted">待管理员恢复</span>' : `<a data-nav href="${esc(buildHref(`/w/${w.id}/edit`))}" class="btn">${w.status==='withdrawn'?'重新发布':'更新'}</a>`}
+                  </div>`,
+                  )
+                  .join('')}
+              </div>`
+            : `<div style="color:var(--ink-3);font-size:13px">暂未发布作品。</div>`
+        }`;
+      showLikes();
+    }
+    showCreator();
+    syncMeSilently().then(changed=>{
+      if(changed && !appCtx.isRouteStale?.() && published===$('#myPublished',container))showCreator();
+    });
     likes.addEventListener('ws-visibility', showLikes);
   }
   if (status) {
@@ -198,7 +207,7 @@ export async function renderImports(container, appCtx, {report = null} = {}) {
     const button = $('#btnMigrateWorks',container);
     button.disabled = true;
     try {
-      const result = await callHost('migrateWorks',{bookName,source:migration.source},120000);
+      const result = await callHost('migrateWorks',{bookName,source:migration.source});
       if (!result.cancelled && !appCtx.isRouteStale?.()) await renderImports(container,appCtx,{report:{bookName,...result}});
     } catch (err) {
       toast(err.message,'error');
@@ -231,7 +240,8 @@ export async function renderImports(container, appCtx, {report = null} = {}) {
       const workIds = updatable.map(x => x.workId);
       const res = await callHost('importBatch', { workIds });
       if (!res?.cancelled) {
-        toast(`已完成 ${res.count} 项扩展同步`);
+        const skipped = res.failures?.length || 0;
+        toast('已同步 ' + res.count + ' 项' + (skipped ? '，跳过 ' + skipped + ' 项。' + res.failures[0] : ''), skipped ? 'error' : undefined);
         await renderImports(container, appCtx);
       }
     } catch (err) {

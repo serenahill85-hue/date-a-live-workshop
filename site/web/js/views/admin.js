@@ -1,5 +1,5 @@
 // 站长控制台：两级上传额度调控（全站默认上限 + 单用户大包提额）、举报处理、作品上下架、原件索引维护。
-import { $, $$, esc, toast } from '../lib/dom.js';
+import { $, $$, esc, toast, actionDialog } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { buildHref } from '../lib/router.js';
 
@@ -186,14 +186,16 @@ export async function renderAdmin(container) {
 
   $$('[data-remove-work]', container).forEach(btn => {
     btn.onclick = async () => {
-      const reason = prompt('下架原因：', '违反社区规范');
-      if (reason == null) return;
-      await api(`/api/admin/works/${encodeURIComponent(btn.dataset.removeWork)}/status`, {
-        method: 'POST',
-        body: { status: 'removed', reason },
-      });
-      toast('已下架');
-      await renderAdmin(container);
+      const reason = await actionDialog({title:'下架作品',input:'下架原因',value:'违反社区规范',action:'确认下架'});
+      if (reason == null || !btn.isConnected) return;
+      try {
+        await api(`/api/admin/works/${encodeURIComponent(btn.dataset.removeWork)}/status`, {
+          method: 'POST',
+          body: { status: 'removed', reason },
+        });
+        toast('已下架');
+        await renderAdmin(container);
+      } catch (err) { toast(err.message,'error'); }
     };
   });
 

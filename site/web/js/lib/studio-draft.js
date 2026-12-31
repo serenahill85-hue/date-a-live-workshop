@@ -114,6 +114,25 @@ export function studioDrafts(container, workId, media, snapshot) {
     return doc.state;
   }
 
+  // Capture exactly the submitted draft. A later edit (including another
+  // tab writing under the same trial ID) must survive the server reply.
+  function submitted() {
+    queue();flush();
+    const state=snapshot(),id=state.trialId;
+    let saved;
+    try { saved=localStorage.getItem(key(id)); } catch {}
+    return {id,saved,text:JSON.stringify(state)};
+  }
+
+  function clearPublished(sent) {
+    if(JSON.stringify(snapshot())!==sent.text)return false;
+    try {
+      if(localStorage.getItem(key(sent.id))!==sent.saved)return false;
+    } catch {return false}
+    clear(sent.id);
+    return true;
+  }
+
   function clear(id) {
     try {
       const doc = JSON.parse(localStorage.getItem(key(id)));
@@ -138,5 +157,5 @@ export function studioDrafts(container, workId, media, snapshot) {
     window.removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onHide);
   }, { once: true });
-  return { queue, flush, list, restore, clear };
+  return { queue, flush, list, restore, clear, submitted, clearPublished };
 }

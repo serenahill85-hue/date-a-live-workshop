@@ -14,6 +14,20 @@ export function protectTarget(kind, op, row) {
   checkTargetGuard(kind, op, row.name || row.comment);
 }
 
+// 只把脚本视为目标。助手导出的文件夹既有 scripts 也有 value，两种都可嵌套。
+export function findScript(list, matches, path = []) {
+  for (const [index, row] of list.entries()) {
+    if (row?.type !== 'folder') {
+      if (row && matches(row)) return {list,index,path};
+      continue;
+    }
+    for (const field of ['scripts','value']) if (Array.isArray(row[field])) {
+      const found = findScript(row[field], matches, [...path,[row.id,row.name,field]]);
+      if (found) return found;
+    }
+  }
+}
+
 export function checkWorkId(id) {
   if (!id || ['constructor','prototype','__proto__'].includes(id)) throw new Error('作品标识无效。');
   return id;
@@ -25,9 +39,10 @@ export function incomingPart(raw, index = 0) {
   const op = raw?.op || 'add';
   if (!Object.hasOwn(KIND_OPS, kind) || !KIND_OPS[kind].includes(op)) throw new Error('不支持的部件或操作：' + (kind || '未知'));
   protectTarget(kind, op, raw.data);
-  const data = op === 'disable' ? null : normalizePart(kind, raw.data, index);
+  const ord = Number.isSafeInteger(raw.ord) ? raw.ord : index;
+  const data = op === 'disable' ? null : normalizePart(kind, raw.data, ord);
   const row = {
-    kind, op, data, ord: Number.isSafeInteger(raw.ord) ? raw.ord : index,
+    kind, op, data, ord,
     name: data ? partName(kind, data) : oneLine(raw.name || raw.targetName || raw.targetKey),
   };
   for (const key of ['targetKey','targetName','targetAlt','targetHash','hash']) {
@@ -100,7 +115,10 @@ async function legacyParts(host, ledger, inst, backups) {
         const key = rec.book || kind;
         if (!lists.has(key)) lists.set(key, kind === 'entry' ? await host.ensureWorldbook(rec.book)
           : kind === 'regex' ? await host.getCharRegexes() : await host.getCharScripts());
-        data = lists.get(key).find(e => rec.id ? rec.id === e.id : name === (e.name || e.script_name));
+        const matches = e => rec.id ? rec.id === e.id : name === (e.name || e.script_name);
+        const list = lists.get(key);
+        const found = kind === 'script' && findScript(list,matches);
+        data = kind === 'script' ? found?.list[found.index] : list.find(matches);
       }
       if (kind === 'script' && data) data = {...data, data:{}};
     }

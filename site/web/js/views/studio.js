@@ -1,5 +1,5 @@
 // 发布与版本更新工作台。角色、图包、组合共用草稿、试装和发布流程。
-import { $, $$, esc, icon, toast } from '../lib/dom.js';
+import { $, $$, esc, icon, toast, actionDialog } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { authState, ensureAuth } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
@@ -154,7 +154,8 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
   let trialInstalled = false;
   let activeTab = existingWork ? inferTabFromWork(existingWork) : query.get('tab') || 'spirit';
   let baseRevision = existingWork?.revision ?? null;
-  const staleDraft = () => existingWork && (baseRevision == null || baseRevision !== existingWork.revision);
+  let conflict = false;
+  const staleDraft = () => existingWork && (conflict || baseRevision == null || baseRevision !== existingWork.revision);
   const conflictHint = '这份草稿的版本与线上作品不一致。请保留草稿，在最新作品中合并改动后再发布。';
   if (!['spirit', 'art', 'file'].includes(activeTab)) activeTab = 'spirit';
 
@@ -268,6 +269,11 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
     </div>`;
   }
   function bindDraftActions() {
+    $('#btnLoadLatest', container)?.addEventListener('click', () => {
+      if (!staleDraft() || busy) return;
+      drafts.clear(trialId);
+      navigate('/w/'+encodeURIComponent(editWorkId)+'/edit',{replace:true});
+    });
     const choice = () => available[Number($('#draftChoice', container)?.value || 0)];
     $('#btnRestoreDraft', container)?.addEventListener('click', async () => {
       const doc = choice();
@@ -487,7 +493,7 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
   }
 
   function bindActions() {
-    $('#logMessage',container)?.addEventListener('input', e => { changelog = e.target.value; });
+    $('#logMessage',container)?.addEventListener('input', e => { changelog = e.target.value; drafts.queue(); });
     for (const btn of $$('[data-studio-tag]',container)) btn.onclick = () => {
       const tag = btn.textContent;
       if (tags.includes(tag)) tags = tags.filter(t => t !== tag);
@@ -555,14 +561,32 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
         return;
       }
       if (staleDraft()) return toast(conflictHint, 'error');
+      const sent=drafts.submitted();
       if (!await ensureAuth()) return;
       const ready = await media.uploadSelected(payload);
       const endpoint = existingWork ? `/api/works/${encodeURIComponent(existingWork.id)}/versions` : '/api/works';
       const res = await api(endpoint, { method:'POST', body:ready });
-      drafts.clear(trialId);
+      if(typeof res.id!=='string' || !/^[a-zA-Z0-9_-]+$/.test(res.id) || existingWork && res.id!==existingWork.id)
+        throw new Error('发布回执缺少正确的作品编号，已保留草稿。请先到「我的作品」核对。');
+      if(!drafts.clearPublished(sent)){
+        if(trialId===sent.id && container.isConnected && JSON.stringify(snapshot())!==sent.text){
+          if(existingWork && Number.isSafeInteger(res.revision)){
+            baseRevision=existingWork.revision=res.revision;
+            existingWork.version=res.version || existingWork.version+1;
+          }
+          drafts.queue();
+          drafts.flush();
+        }
+        toast('上一稿已发布。新草稿已保留，可继续编辑。');
+        return;
+      }
       toast(existingWork ? `已更新至 v${existingWork.version + 1}` : '发布成功');
       if (container.isConnected) navigate(`/w/${encodeURIComponent(existingWork?.id || res.id)}`);
     } catch (err) {
+      if (existingWork && err.code === 'package-conflict') {
+        conflict = true;
+        draw(false);
+      }
       toast(err.message, 'error');
     } finally {
       busy = false;
@@ -591,7 +615,8 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
           ${embedded && capabilities?.extract ? '<button type="button" class="btn" id="btnExtractCard" aria-expanded="false">从当前卡提取</button>' : ''}
         </div>
         ${incomingError ? `<div class="ws-notice warn" role="alert">${esc(incomingError)}</div>` : ''}
-        ${staleDraft() ? `<div class="ws-notice warn" role="alert">${esc(conflictHint)}</div>` : ''}
+        ${staleDraft() ? `<div class="ws-notice warn" role="alert">${esc(conflictHint)}
+          <button type="button" class="btn" id="btnLoadLatest" style="white-space:normal;height:auto">加载线上最新版（放弃本地旧草稿）</button></div>` : ''}
         <div id="extraction" hidden></div>
 
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
@@ -1028,9 +1053,9 @@ export async function renderStudio(container, { editWorkId = null, query, capabi
       }
     });
 
-    $('#btnPasteSpiritJson', container)?.addEventListener('click', () => {
-      const raw = prompt('粘贴 AI 输出的角色 JSON 或单条世界书 JSON：');
-      if (!raw) return;
+    $('#btnPasteSpiritJson', container)?.addEventListener('click', async () => {
+      const raw = await actionDialog({title:'粘贴 JSON',input:'AI 输出的角色或单条世界书 JSON',rows:8,action:'填入'});
+      if (!raw || !container.isConnected) return;
       try {
         const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
         const obj = JSON.parse(cleaned);

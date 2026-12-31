@@ -221,896 +221,770 @@ export const BUILTIN_CANON_NAMES = new Set([
 ]);
 
 export const BUILTIN_AVATARS = [
-  {
-    "key": "mio_astral",
-    "roleName": "崇宫澪",
-    "variant": "零番灵装",
-    "relFile": "chat-avatars/compact/mio_astral-fe4603b855.webp",
-    "artPath": "/art/chat-avatars/compact/mio_astral-fe4603b855.webp"
-  },
-  {
-    "key": "origami_winter",
-    "roleName": "鸢一折纸",
-    "variant": "来禅冬服",
-    "relFile": "chat-avatars/compact/origami_winter-4f3d245260.webp",
-    "artPath": "/art/chat-avatars/compact/origami_winter-4f3d245260.webp"
-  },
-  {
-    "key": "origami_long_winter",
-    "roleName": "鸢一折纸",
-    "variant": "长发冬制服",
-    "relFile": "chat-avatars/compact/origami_long_winter-ea0f9fcac1.webp",
-    "artPath": "/art/chat-avatars/compact/origami_long_winter-ea0f9fcac1.webp"
-  },
-  {
-    "key": "origami_summer",
-    "roleName": "鸢一折纸",
-    "variant": "来禅夏服",
-    "relFile": "chat-avatars/compact/origami_summer-84717ebb63.webp",
-    "artPath": "/art/chat-avatars/compact/origami_summer-84717ebb63.webp"
-  },
-  {
-    "key": "origami_jacket",
-    "roleName": "鸢一折纸",
-    "variant": "日常外套",
-    "relFile": "chat-avatars/compact/origami_jacket-edcf8f37bf.webp",
-    "artPath": "/art/chat-avatars/compact/origami_jacket-edcf8f37bf.webp"
-  },
-  {
-    "key": "origami_casual",
-    "roleName": "鸢一折纸",
-    "variant": "假日私服",
-    "relFile": "chat-avatars/compact/origami_casual-08fb730f12.webp",
-    "artPath": "/art/chat-avatars/compact/origami_casual-08fb730f12.webp"
-  },
-  {
-    "key": "origami_ast",
-    "roleName": "鸢一折纸",
-    "variant": "AST兵装",
-    "relFile": "chat-avatars/compact/origami_ast-55111c526e.webp",
-    "artPath": "/art/chat-avatars/compact/origami_ast-55111c526e.webp"
-  },
-  {
-    "key": "origami_rindo",
-    "roleName": "鸢一折纸",
-    "variant": "龙胆兵装",
-    "relFile": "chat-avatars/compact/origami_rindo-c3397dd177.webp",
-    "artPath": "/art/chat-avatars/compact/origami_rindo-c3397dd177.webp"
-  },
-  {
-    "key": "origami_mordred",
-    "roleName": "鸢一折纸",
-    "variant": "莫德雷德",
-    "relFile": "chat-avatars/compact/origami_mordred-13ff704742.webp",
-    "artPath": "/art/chat-avatars/compact/origami_mordred-13ff704742.webp"
-  },
-  {
-    "key": "origami_spirit",
-    "roleName": "鸢一折纸",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/origami_spirit-cd9a5c1b33.webp",
-    "artPath": "/art/chat-avatars/compact/origami_spirit-cd9a5c1b33.webp"
-  },
-  {
-    "key": "origami_inverse",
-    "roleName": "鸢一折纸",
-    "variant": "反转灵装",
-    "relFile": "chat-avatars/compact/origami_inverse-cca39c57d4.webp",
-    "artPath": "/art/chat-avatars/compact/origami_inverse-cca39c57d4.webp"
-  },
-  {
-    "key": "nia_casual",
-    "roleName": "本条二亚",
-    "variant": "红框眼镜·紫针织衫",
-    "relFile": "chat-avatars/compact/nia_casual-b71ef8d4ce.webp",
-    "artPath": "/art/chat-avatars/compact/nia_casual-b71ef8d4ce.webp"
-  },
-  {
-    "key": "nia_daily_face",
-    "roleName": "本条二亚",
-    "variant": "日常近照",
-    "relFile": "chat-avatars/compact/nia_daily_face-da15fa7e3e.webp",
-    "artPath": "/art/chat-avatars/compact/nia_daily_face-da15fa7e3e.webp"
-  },
-  {
-    "key": "nia_astral",
-    "roleName": "本条二亚",
-    "variant": "修女灵装",
-    "relFile": "chat-avatars/compact/nia_astral-b978b589e2.webp",
-    "artPath": "/art/chat-avatars/compact/nia_astral-b978b589e2.webp"
-  },
-  {
-    "key": "nia_partial_inverse",
-    "roleName": "本条二亚",
-    "variant": "半反转灵装",
-    "relFile": "chat-avatars/compact/nia_partial_inverse-f5080a24f9.webp",
-    "artPath": "/art/chat-avatars/compact/nia_partial_inverse-f5080a24f9.webp"
-  },
-  {
-    "key": "kurumi_winter",
-    "roleName": "时崎狂三",
-    "variant": "来禅冬服",
-    "relFile": "chat-avatars/compact/kurumi_winter-54a854e798.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_winter-54a854e798.webp"
-  },
-  {
-    "key": "kurumi_detective",
-    "roleName": "时崎狂三",
-    "variant": "侦探黑风衣",
-    "relFile": "chat-avatars/compact/kurumi_detective-adc28bdbcf.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_detective-adc28bdbcf.webp"
-  },
-  {
-    "key": "kurumi_campus",
-    "roleName": "时崎狂三",
-    "variant": "大学生日常衬衫",
-    "relFile": "chat-avatars/compact/kurumi_campus-ff6c6657e4.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_campus-ff6c6657e4.webp"
-  },
-  {
-    "key": "kurumi_gothic",
-    "roleName": "时崎狂三",
-    "variant": "哥特私服",
-    "relFile": "chat-avatars/compact/kurumi_gothic-d4a9a58e86.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_gothic-d4a9a58e86.webp"
-  },
-  {
-    "key": "kurumi_rose",
-    "roleName": "时崎狂三",
-    "variant": "绯花洋装",
-    "relFile": "chat-avatars/compact/kurumi_rose-98e93d2e8e.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_rose-98e93d2e8e.webp"
-  },
-  {
-    "key": "kurumi_astral",
-    "roleName": "时崎狂三",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/kurumi_astral-17b3db0818.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_astral-17b3db0818.webp"
-  },
-  {
-    "key": "kurumi_rasiel",
-    "roleName": "时崎狂三",
-    "variant": "修女灵装",
-    "relFile": "chat-avatars/compact/kurumi_rasiel-9008ae0499.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_rasiel-9008ae0499.webp"
-  },
-  {
-    "key": "kurumi_crimson",
-    "roleName": "时崎狂三",
-    "variant": "绯衣梦魇",
-    "relFile": "chat-avatars/compact/kurumi_crimson-5bf2deac15.webp",
-    "artPath": "/art/chat-avatars/compact/kurumi_crimson-5bf2deac15.webp"
-  },
-  {
-    "key": "yoshino_casual",
-    "roleName": "冰芽川四糸乃",
-    "variant": "蓝帽私服",
-    "relFile": "chat-avatars/compact/yoshino_casual-7f7e2c954a.webp",
-    "artPath": "/art/chat-avatars/compact/yoshino_casual-7f7e2c954a.webp"
-  },
-  {
-    "key": "yoshino_sunhat",
-    "roleName": "冰芽川四糸乃",
-    "variant": "夏日草帽",
-    "relFile": "chat-avatars/compact/yoshino_sunhat-fbf6bf5321.webp",
-    "artPath": "/art/chat-avatars/compact/yoshino_sunhat-fbf6bf5321.webp"
-  },
-  {
-    "key": "yoshino_astral",
-    "roleName": "冰芽川四糸乃",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/yoshino_astral-c444f6e1c1.webp",
-    "artPath": "/art/chat-avatars/compact/yoshino_astral-c444f6e1c1.webp"
-  },
-  {
-    "key": "yoshino_siryon",
-    "roleName": "冰芽川四糸乃",
-    "variant": "冰结冻铠",
-    "relFile": "chat-avatars/compact/yoshino_siryon-0498b693f9.webp",
-    "artPath": "/art/chat-avatars/compact/yoshino_siryon-0498b693f9.webp"
-  },
-  {
-    "key": "kotori_white",
-    "roleName": "五河琴里",
-    "variant": "白发带私服",
-    "relFile": "chat-avatars/compact/kotori_white-1bb3983e65.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_white-1bb3983e65.webp"
-  },
-  {
-    "key": "kotori_school_white",
-    "roleName": "五河琴里",
-    "variant": "白发带冬校服",
-    "relFile": "chat-avatars/compact/kotori_school_white-108e0e9fcc.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_school_white-108e0e9fcc.webp"
-  },
-  {
-    "key": "kotori_summer_white",
-    "roleName": "五河琴里",
-    "variant": "白发带夏校服",
-    "relFile": "chat-avatars/compact/kotori_summer_white-eda4fc3d75.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_summer_white-eda4fc3d75.webp"
-  },
-  {
-    "key": "kotori_school",
-    "roleName": "五河琴里",
-    "variant": "国中冬服",
-    "relFile": "chat-avatars/compact/kotori_school-e70ab3f825.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_school-e70ab3f825.webp"
-  },
-  {
-    "key": "kotori_summer",
-    "roleName": "五河琴里",
-    "variant": "国中夏服",
-    "relFile": "chat-avatars/compact/kotori_summer-0f3647b61b.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_summer-0f3647b61b.webp"
-  },
-  {
-    "key": "kotori_casual",
-    "roleName": "五河琴里",
-    "variant": "缎带私服",
-    "relFile": "chat-avatars/compact/kotori_casual-01d88a621c.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_casual-01d88a621c.webp"
-  },
-  {
-    "key": "kotori_commander",
-    "roleName": "五河琴里",
-    "variant": "司令官装",
-    "relFile": "chat-avatars/compact/kotori_commander-f54ce552a9.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_commander-f54ce552a9.webp"
-  },
-  {
-    "key": "kotori_astral",
-    "roleName": "五河琴里",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/kotori_astral-aacb452999.webp",
-    "artPath": "/art/chat-avatars/compact/kotori_astral-aacb452999.webp"
-  },
-  {
-    "key": "mukuro_school",
-    "roleName": "星宫六喰",
-    "variant": "深色校园外套",
-    "relFile": "chat-avatars/compact/mukuro_school-df445287b0.webp",
-    "artPath": "/art/chat-avatars/compact/mukuro_school-df445287b0.webp"
-  },
-  {
-    "key": "mukuro_astral",
-    "roleName": "星宫六喰",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/mukuro_astral-954f4c948b.webp",
-    "artPath": "/art/chat-avatars/compact/mukuro_astral-954f4c948b.webp"
-  },
-  {
-    "key": "mukuro_released",
-    "roleName": "星宫六喰",
-    "variant": "解放灵装",
-    "relFile": "chat-avatars/compact/mukuro_released-bea67863e5.webp",
-    "artPath": "/art/chat-avatars/compact/mukuro_released-bea67863e5.webp"
-  },
-  {
-    "key": "natsumi_casual",
-    "roleName": "镜野七罪",
-    "variant": "日常私服",
-    "relFile": "chat-avatars/compact/natsumi_casual-6f219827e0.webp",
-    "artPath": "/art/chat-avatars/compact/natsumi_casual-6f219827e0.webp"
-  },
-  {
-    "key": "natsumi_adult",
-    "roleName": "镜野七罪",
-    "variant": "成人伪装",
-    "relFile": "chat-avatars/compact/natsumi_adult-0175327949.webp",
-    "artPath": "/art/chat-avatars/compact/natsumi_adult-0175327949.webp"
-  },
-  {
-    "key": "natsumi_child",
-    "roleName": "镜野七罪",
-    "variant": "本相灵装",
-    "relFile": "chat-avatars/compact/natsumi_child-05987b67e2.webp",
-    "artPath": "/art/chat-avatars/compact/natsumi_child-05987b67e2.webp"
-  },
-  {
-    "key": "kaguya_school",
-    "roleName": "八舞耶俱矢",
-    "variant": "来禅校服",
-    "relFile": "chat-avatars/compact/kaguya_school-3fa6da7647.webp",
-    "artPath": "/art/chat-avatars/compact/kaguya_school-3fa6da7647.webp"
-  },
-  {
-    "key": "kaguya_casual",
-    "roleName": "八舞耶俱矢",
-    "variant": "日常私服",
-    "relFile": "chat-avatars/compact/kaguya_casual-5cda661e4b.webp",
-    "artPath": "/art/chat-avatars/compact/kaguya_casual-5cda661e4b.webp"
-  },
-  {
-    "key": "kaguya_astral",
-    "roleName": "八舞耶俱矢",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/kaguya_astral-358978e331.webp",
-    "artPath": "/art/chat-avatars/compact/kaguya_astral-358978e331.webp"
-  },
-  {
-    "key": "kazamachi_yamai",
-    "roleName": "八舞姐妹",
-    "variant": "风待八舞",
-    "relFile": "chat-avatars/compact/kazamachi_yamai-66ac312b03.webp",
-    "artPath": "/art/chat-avatars/compact/kazamachi_yamai-66ac312b03.webp"
-  },
-  {
-    "key": "yuzuru_school",
-    "roleName": "八舞夕弦",
-    "variant": "来禅校服",
-    "relFile": "chat-avatars/compact/yuzuru_school-fd137427ae.webp",
-    "artPath": "/art/chat-avatars/compact/yuzuru_school-fd137427ae.webp"
-  },
-  {
-    "key": "yuzuru_casual",
-    "roleName": "八舞夕弦",
-    "variant": "日常私服",
-    "relFile": "chat-avatars/compact/yuzuru_casual-137a48a2ac.webp",
-    "artPath": "/art/chat-avatars/compact/yuzuru_casual-137a48a2ac.webp"
-  },
-  {
-    "key": "yuzuru_astral",
-    "roleName": "八舞夕弦",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/yuzuru_astral-4c0bc0f4e3.webp",
-    "artPath": "/art/chat-avatars/compact/yuzuru_astral-4c0bc0f4e3.webp"
-  },
-  {
-    "key": "miku_school",
-    "roleName": "诱宵美九",
-    "variant": "龙胆寺校服",
-    "relFile": "chat-avatars/compact/miku_school-0072a051ad.webp",
-    "artPath": "/art/chat-avatars/compact/miku_school-0072a051ad.webp"
-  },
-  {
-    "key": "miku_casual",
-    "roleName": "诱宵美九",
-    "variant": "针织私服",
-    "relFile": "chat-avatars/compact/miku_casual-32023a6576.webp",
-    "artPath": "/art/chat-avatars/compact/miku_casual-32023a6576.webp"
-  },
-  {
-    "key": "miku_astral",
-    "roleName": "诱宵美九",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/miku_astral-984a378a4a.webp",
-    "artPath": "/art/chat-avatars/compact/miku_astral-984a378a4a.webp"
-  },
-  {
-    "key": "tohka_winter",
-    "roleName": "夜刀神十香",
-    "variant": "来禅冬服",
-    "relFile": "chat-avatars/compact/tohka_winter-1d9c51426e.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_winter-1d9c51426e.webp"
-  },
-  {
-    "key": "tohka_summer",
-    "roleName": "夜刀神十香",
-    "variant": "来禅夏服",
-    "relFile": "chat-avatars/compact/tohka_summer-89a4a67f56.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_summer-89a4a67f56.webp"
-  },
-  {
-    "key": "tohka_casual",
-    "roleName": "夜刀神十香",
-    "variant": "日常私服",
-    "relFile": "chat-avatars/compact/tohka_casual-019d49acdb.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_casual-019d49acdb.webp"
-  },
-  {
-    "key": "tohka_pink",
-    "roleName": "夜刀神十香",
-    "variant": "夏季粉色私服",
-    "relFile": "chat-avatars/compact/tohka_pink-38daed67a8.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_pink-38daed67a8.webp"
-  },
-  {
-    "key": "tohka_school_sword",
-    "roleName": "夜刀神十香",
-    "variant": "冬服执剑",
-    "relFile": "chat-avatars/compact/tohka_school_sword-63dbf7f242.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_school_sword-63dbf7f242.webp"
-  },
-  {
-    "key": "tohka_limited",
-    "roleName": "夜刀神十香",
-    "variant": "制服外限定灵装",
-    "relFile": "chat-avatars/compact/tohka_limited-ed48904d39.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_limited-ed48904d39.webp"
-  },
-  {
-    "key": "tohka_dual",
-    "roleName": "夜刀神十香",
-    "variant": "双人格融合·双剑",
-    "relFile": "chat-avatars/compact/tohka_dual-1d8dace052.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_dual-1d8dace052.webp"
-  },
-  {
-    "key": "tohka_fused_sword",
-    "roleName": "夜刀神十香",
-    "variant": "合成创世之剑",
-    "relFile": "chat-avatars/compact/tohka_fused_sword-fa0a2cd08c.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_fused_sword-fa0a2cd08c.webp"
-  },
-  {
-    "key": "tohka_astral",
-    "roleName": "夜刀神十香",
-    "variant": "神威灵装",
-    "relFile": "chat-avatars/compact/tohka_astral-003347e331.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_astral-003347e331.webp"
-  },
-  {
-    "key": "tohka_halvanhelev",
-    "roleName": "夜刀神十香",
-    "variant": "灭杀皇",
-    "relFile": "chat-avatars/compact/tohka_halvanhelev-dd080e15bc.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_halvanhelev-dd080e15bc.webp"
-  },
-  {
-    "key": "tohka_inverse",
-    "roleName": "夜刀神十香",
-    "variant": "反转灵装",
-    "relFile": "chat-avatars/compact/tohka_inverse-82c5980879.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_inverse-82c5980879.webp"
-  },
-  {
-    "key": "tenka_inverse",
-    "roleName": "夜刀神十香",
-    "variant": "夜刀神天香",
-    "relFile": "chat-avatars/compact/tenka_inverse-d46e926e3a.webp",
-    "artPath": "/art/chat-avatars/compact/tenka_inverse-d46e926e3a.webp"
-  },
-  {
-    "key": "tohka_dea",
-    "roleName": "夜刀神十香",
-    "variant": "创世灵装",
-    "relFile": "chat-avatars/compact/tohka_dea-880d5ec2d6.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_dea-880d5ec2d6.webp"
-  },
-  {
-    "key": "tohka_beast",
-    "roleName": "夜刀神十香",
-    "variant": "野兽态",
-    "relFile": "chat-avatars/compact/tohka_beast-6c2f405b12.webp",
-    "artPath": "/art/chat-avatars/compact/tohka_beast-6c2f405b12.webp"
-  },
-  {
-    "key": "rinne_winter",
-    "roleName": "园神凛祢",
-    "variant": "来禅冬服",
-    "relFile": "chat-avatars/compact/rinne_winter-a3a3f59208.webp",
-    "artPath": "/art/chat-avatars/compact/rinne_winter-a3a3f59208.webp"
-  },
-  {
-    "key": "rinne_summer",
-    "roleName": "园神凛祢",
-    "variant": "来禅夏服",
-    "relFile": "chat-avatars/compact/rinne_summer-96ecd2f735.webp",
-    "artPath": "/art/chat-avatars/compact/rinne_summer-96ecd2f735.webp"
-  },
-  {
-    "key": "rinne_casual",
-    "roleName": "园神凛祢",
-    "variant": "居家开衫",
-    "relFile": "chat-avatars/compact/rinne_casual-2720c73614.webp",
-    "artPath": "/art/chat-avatars/compact/rinne_casual-2720c73614.webp"
-  },
-  {
-    "key": "rinne_astral",
-    "roleName": "园神凛祢",
-    "variant": "支配者灵装",
-    "relFile": "chat-avatars/compact/rinne_astral-ad218c5695.webp",
-    "artPath": "/art/chat-avatars/compact/rinne_astral-ad218c5695.webp"
-  },
-  {
-    "key": "rio_astral",
-    "roleName": "园神凛绪",
-    "variant": "乐园继承态",
-    "relFile": "chat-avatars/compact/rio_astral-86f1cf168d.webp",
-    "artPath": "/art/chat-avatars/compact/rio_astral-86f1cf168d.webp"
-  },
-  {
-    "key": "ren_astral",
-    "roleName": "莲",
-    "variant": "瘴毒净土",
-    "relFile": "chat-avatars/compact/ren_astral-569e9d8fd5.webp",
-    "artPath": "/art/chat-avatars/compact/ren_astral-569e9d8fd5.webp"
-  },
-  {
-    "key": "maria_school",
-    "roleName": "或守鞠亚",
-    "variant": "来禅冬服",
-    "relFile": "chat-avatars/compact/maria_school-f3c011e4fc.webp",
-    "artPath": "/art/chat-avatars/compact/maria_school-f3c011e4fc.webp"
-  },
-  {
-    "key": "maria_casual",
-    "roleName": "或守鞠亚",
-    "variant": "粉色假日私服",
-    "relFile": "chat-avatars/compact/maria_casual-3604c076fb.webp",
-    "artPath": "/art/chat-avatars/compact/maria_casual-3604c076fb.webp"
-  },
-  {
-    "key": "maria_astral",
-    "roleName": "或守鞠亚",
-    "variant": "人工白灵装",
-    "relFile": "chat-avatars/compact/maria_astral-64de11ba76.webp",
-    "artPath": "/art/chat-avatars/compact/maria_astral-64de11ba76.webp"
-  },
-  {
-    "key": "marina_casual",
-    "roleName": "或守鞠奈",
-    "variant": "黑色洋装",
-    "relFile": "chat-avatars/compact/marina_casual-b536bc69ff.webp",
-    "artPath": "/art/chat-avatars/compact/marina_casual-b536bc69ff.webp"
-  },
-  {
-    "key": "marina_astral",
-    "roleName": "或守鞠奈",
-    "variant": "人工黑灵装",
-    "relFile": "chat-avatars/compact/marina_astral-14803a25c5.webp",
-    "artPath": "/art/chat-avatars/compact/marina_astral-14803a25c5.webp"
-  },
-  {
-    "key": "mayuri_astral",
-    "roleName": "万由里",
-    "variant": "雷霆圣堂",
-    "relFile": "chat-avatars/compact/mayuri_astral-0d514d1d4f.webp",
-    "artPath": "/art/chat-avatars/compact/mayuri_astral-0d514d1d4f.webp"
-  },
-  {
-    "key": "sq_shido_summer",
-    "roleName": "五河士道",
-    "variant": "夏服",
-    "relFile": "dialogue/squares/sq-shido-summer-d8f5627754.webp",
-    "artPath": "/art/dialogue/squares/sq-shido-summer-d8f5627754.webp"
-  },
-  {
-    "key": "sq_shido_winter",
-    "roleName": "五河士道",
-    "variant": "冬服",
-    "relFile": "dialogue/squares/sq-shido-winter-27775bfae6.webp",
-    "artPath": "/art/dialogue/squares/sq-shido-winter-27775bfae6.webp"
-  },
-  {
-    "key": "sq_shido_combat",
-    "roleName": "五河士道",
-    "variant": "共鸣",
-    "relFile": "dialogue/squares/sq-shido-combat-424338af66.webp",
-    "artPath": "/art/dialogue/squares/sq-shido-combat-424338af66.webp"
-  },
-  {
-    "key": "sq_shiori_school",
-    "roleName": "五河士织",
-    "variant": "冬服",
-    "relFile": "dialogue/squares/sq-shiori-school-95080cf132.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-school-95080cf132.webp"
-  },
-  {
-    "key": "sq_shiori_summer",
-    "roleName": "五河士织",
-    "variant": "夏服",
-    "relFile": "dialogue/squares/sq-shiori-summer-0e83d211e2.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-summer-0e83d211e2.webp"
-  },
-  {
-    "key": "sq_shiori_casual",
-    "roleName": "五河士织",
-    "variant": "私服",
-    "relFile": "dialogue/squares/sq-shiori-casual-165a9d244e.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-casual-165a9d244e.webp"
-  },
-  {
-    "key": "sq_shiori_apron",
-    "roleName": "五河士织",
-    "variant": "围裙",
-    "relFile": "dialogue/squares/sq-shiori-apron-20d641c35b.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-apron-20d641c35b.webp"
-  },
-  {
-    "key": "sq_shiori_maid",
-    "roleName": "五河士织",
-    "variant": "女仆",
-    "relFile": "dialogue/squares/sq-shiori-maid-86ad4b7395.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-maid-86ad4b7395.webp"
-  },
-  {
-    "key": "sq_shiori_idol",
-    "roleName": "五河士织",
-    "variant": "偶像",
-    "relFile": "dialogue/squares/sq-shiori-idol-2dbd308dd0.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-idol-2dbd308dd0.webp"
-  },
-  {
-    "key": "sq_shiori_yukata",
-    "roleName": "五河士织",
-    "variant": "浴衣",
-    "relFile": "dialogue/squares/sq-shiori-yukata-5a76656b0b.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-yukata-5a76656b0b.webp"
-  },
-  {
-    "key": "sq_shiori_combat",
-    "roleName": "五河士织",
-    "variant": "共鸣",
-    "relFile": "dialogue/squares/sq-shiori-combat-dc7c528f80.webp",
-    "artPath": "/art/dialogue/squares/sq-shiori-combat-dc7c528f80.webp"
-  },
-  {
-    "key": "ai_school",
-    "roleName": "山吹亚衣",
-    "variant": "school",
-    "relFile": "chat-avatars/compact/ai_school-08b020b263.webp",
-    "artPath": "/art/chat-avatars/compact/ai_school-08b020b263.webp"
-  },
-  {
-    "key": "artemisia_cr",
-    "roleName": "阿尔缇米希亚",
-    "variant": "cr",
-    "relFile": "chat-avatars/compact/artemisia_cr-f12f5dce98.webp",
-    "artPath": "/art/chat-avatars/compact/artemisia_cr-f12f5dce98.webp"
-  },
-  {
-    "key": "ast_trooper",
-    "roleName": "AST队员",
-    "variant": "trooper",
-    "relFile": "chat-avatars/compact/ast_trooper-d4f960990f.webp",
-    "artPath": "/art/chat-avatars/compact/ast_trooper-d4f960990f.webp"
-  },
-  {
-    "key": "dem_wizard",
-    "roleName": "DEM魔术师",
-    "variant": "wizard",
-    "relFile": "chat-avatars/compact/dem_wizard-a8e9c8a6a0.webp",
-    "artPath": "/art/chat-avatars/compact/dem_wizard-a8e9c8a6a0.webp"
-  },
-  {
-    "key": "ellen_pendragon",
-    "roleName": "艾莲·梅瑟斯",
-    "variant": "pendragon",
-    "relFile": "chat-avatars/compact/ellen_pendragon-107acdd58a.webp",
-    "artPath": "/art/chat-avatars/compact/ellen_pendragon-107acdd58a.webp"
-  },
-  {
-    "key": "hibiki_portrait",
-    "roleName": "绯衣响",
-    "variant": "portrait",
-    "relFile": "chat-avatars/compact/hibiki_portrait-050c9f292e.webp",
-    "artPath": "/art/chat-avatars/compact/hibiki_portrait-050c9f292e.webp"
-  },
-  {
-    "key": "jessica_scarlet",
-    "roleName": "洁西卡·贝里",
-    "variant": "scarlet",
-    "relFile": "chat-avatars/compact/jessica_scarlet-b7fe5c5092.webp",
-    "artPath": "/art/chat-avatars/compact/jessica_scarlet-b7fe5c5092.webp"
-  },
-  {
-    "key": "kannazuki_officer",
-    "roleName": "神无月恭平",
-    "variant": "officer",
-    "relFile": "chat-avatars/compact/kannazuki_officer-72e15b7501.webp",
-    "artPath": "/art/chat-avatars/compact/kannazuki_officer-72e15b7501.webp"
-  },
-  {
-    "key": "karen_secretary",
-    "roleName": "嘉莲·梅瑟斯",
-    "variant": "secretary",
-    "relFile": "chat-avatars/compact/karen_secretary-e418857a13.webp",
-    "artPath": "/art/chat-avatars/compact/karen_secretary-e418857a13.webp"
-  },
-  {
-    "key": "mai_school",
-    "roleName": "叶樱麻衣",
-    "variant": "school",
-    "relFile": "chat-avatars/compact/mai_school-564da652c2.webp",
-    "artPath": "/art/chat-avatars/compact/mai_school-564da652c2.webp"
-  },
-  {
-    "key": "mana_casual",
-    "roleName": "崇宫真那",
-    "variant": "casual",
-    "relFile": "chat-avatars/compact/mana_casual-d3df328dac.webp",
-    "artPath": "/art/chat-avatars/compact/mana_casual-d3df328dac.webp"
-  },
-  {
-    "key": "mana_murakumo",
-    "roleName": "崇宫真那",
-    "variant": "murakumo",
-    "relFile": "chat-avatars/compact/mana_murakumo-e533e1aa17.webp",
-    "artPath": "/art/chat-avatars/compact/mana_murakumo-e533e1aa17.webp"
-  },
-  {
-    "key": "mana_vanargandr",
-    "roleName": "崇宫真那",
-    "variant": "vanargandr",
-    "relFile": "chat-avatars/compact/mana_vanargandr-52c209f149.webp",
-    "artPath": "/art/chat-avatars/compact/mana_vanargandr-52c209f149.webp"
-  },
-  {
-    "key": "mii_school",
-    "roleName": "藤袴美衣",
-    "variant": "school",
-    "relFile": "chat-avatars/compact/mii_school-4721bb7ddb.webp",
-    "artPath": "/art/chat-avatars/compact/mii_school-4721bb7ddb.webp"
-  },
-  {
-    "key": "mikie_ast",
-    "roleName": "冈峰美纪惠",
-    "variant": "ast",
-    "relFile": "chat-avatars/compact/mikie_ast-a6bea9a748.webp",
-    "artPath": "/art/chat-avatars/compact/mikie_ast-a6bea9a748.webp"
-  },
-  {
-    "key": "nibecol_paper",
-    "roleName": "nibecol_paper",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/nibecol_paper-b6e3e3e292.webp",
-    "artPath": "/art/chat-avatars/compact/nibecol_paper-b6e3e3e292.webp"
-  },
-  {
-    "key": "phantom",
-    "roleName": "幻影",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/phantom-57a3b94a01.webp",
-    "artPath": "/art/chat-avatars/compact/phantom-57a3b94a01.webp"
-  },
-  {
-    "key": "reine_coat",
-    "roleName": "村雨令音",
-    "variant": "coat",
-    "relFile": "chat-avatars/compact/reine_coat-609dfd0b4b.webp",
-    "artPath": "/art/chat-avatars/compact/reine_coat-609dfd0b4b.webp"
-  },
-  {
-    "key": "reine_officer",
-    "roleName": "村雨令音",
-    "variant": "officer",
-    "relFile": "chat-avatars/compact/reine_officer-e924bb3b04.webp",
-    "artPath": "/art/chat-avatars/compact/reine_officer-e924bb3b04.webp"
-  },
-  {
-    "key": "ryoko_ast",
-    "roleName": "ryoko_ast",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/ryoko_ast-a7edd7538e.webp",
-    "artPath": "/art/chat-avatars/compact/ryoko_ast-a7edd7538e.webp"
-  },
-  {
-    "key": "shido_combat",
-    "roleName": "五河士道",
-    "variant": "combat",
-    "relFile": "chat-avatars/compact/shido_combat-e868645698.webp",
-    "artPath": "/art/chat-avatars/compact/shido_combat-e868645698.webp"
-  },
-  {
-    "key": "shido_summer",
-    "roleName": "五河士道",
-    "variant": "summer",
-    "relFile": "chat-avatars/compact/shido_summer-fdbd5e33c9.webp",
-    "artPath": "/art/chat-avatars/compact/shido_summer-fdbd5e33c9.webp"
-  },
-  {
-    "key": "shido_winter",
-    "roleName": "五河士道",
-    "variant": "winter",
-    "relFile": "chat-avatars/compact/shido_winter-2f27093b69.webp",
-    "artPath": "/art/chat-avatars/compact/shido_winter-2f27093b69.webp"
-  },
-  {
-    "key": "shiori_apron",
-    "roleName": "五河士织",
-    "variant": "apron",
-    "relFile": "chat-avatars/compact/shiori_apron-1399cdd45b.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_apron-1399cdd45b.webp"
-  },
-  {
-    "key": "shiori_casual",
-    "roleName": "五河士织",
-    "variant": "casual",
-    "relFile": "chat-avatars/compact/shiori_casual-a9cc3518a1.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_casual-a9cc3518a1.webp"
-  },
-  {
-    "key": "shiori_combat",
-    "roleName": "五河士织",
-    "variant": "combat",
-    "relFile": "chat-avatars/compact/shiori_combat-2a55e7d577.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_combat-2a55e7d577.webp"
-  },
-  {
-    "key": "shiori_idol",
-    "roleName": "五河士织",
-    "variant": "idol",
-    "relFile": "chat-avatars/compact/shiori_idol-e9f5b57afa.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_idol-e9f5b57afa.webp"
-  },
-  {
-    "key": "shiori_maid",
-    "roleName": "五河士织",
-    "variant": "maid",
-    "relFile": "chat-avatars/compact/shiori_maid-7950e684d9.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_maid-7950e684d9.webp"
-  },
-  {
-    "key": "shiori_school",
-    "roleName": "五河士织",
-    "variant": "school",
-    "relFile": "chat-avatars/compact/shiori_school-e92205b8b4.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_school-e92205b8b4.webp"
-  },
-  {
-    "key": "shiori_summer",
-    "roleName": "五河士织",
-    "variant": "summer",
-    "relFile": "chat-avatars/compact/shiori_summer-d7c7a133fb.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_summer-d7c7a133fb.webp"
-  },
-  {
-    "key": "shiori_yukata",
-    "roleName": "五河士织",
-    "variant": "yukata",
-    "relFile": "chat-avatars/compact/shiori_yukata-665e7f2905.webp",
-    "artPath": "/art/chat-avatars/compact/shiori_yukata-665e7f2905.webp"
-  },
-  {
-    "key": "tamae_daily",
-    "roleName": "tamae_daily",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/tamae_daily-8e9dd8f521.webp",
-    "artPath": "/art/chat-avatars/compact/tamae_daily-8e9dd8f521.webp"
-  },
-  {
-    "key": "tonomachi_school",
-    "roleName": "殿町宏人",
-    "variant": "school",
-    "relFile": "chat-avatars/compact/tonomachi_school-ef1e2b5c5d.webp",
-    "artPath": "/art/chat-avatars/compact/tonomachi_school-ef1e2b5c5d.webp"
-  },
-  {
-    "key": "westcott_demon",
-    "roleName": "维斯考特",
-    "variant": "demon",
-    "relFile": "chat-avatars/compact/westcott_demon-ba27fef1e0.webp",
-    "artPath": "/art/chat-avatars/compact/westcott_demon-ba27fef1e0.webp"
-  },
-  {
-    "key": "white_queen",
-    "roleName": "白之女王",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/white_queen-5c1fe93317.webp",
-    "artPath": "/art/chat-avatars/compact/white_queen-5c1fe93317.webp"
-  },
-  {
-    "key": "woodman_chairman",
-    "roleName": "艾略特·伍德曼",
-    "variant": "chairman",
-    "relFile": "chat-avatars/compact/woodman_chairman-c16cc9ba30.webp",
-    "artPath": "/art/chat-avatars/compact/woodman_chairman-c16cc9ba30.webp"
-  },
-  {
-    "key": "woodman_odin",
-    "roleName": "艾略特·伍德曼",
-    "variant": "odin",
-    "relFile": "chat-avatars/compact/woodman_odin-319518562d.webp",
-    "artPath": "/art/chat-avatars/compact/woodman_odin-319518562d.webp"
-  },
-  {
-    "key": "woodman_wodan",
-    "roleName": "艾略特·伍德曼",
-    "variant": "wodan",
-    "relFile": "chat-avatars/compact/woodman_wodan-43ae423b07.webp",
-    "artPath": "/art/chat-avatars/compact/woodman_wodan-43ae423b07.webp"
-  },
-  {
-    "key": "yoshinon",
-    "roleName": "四糸奈",
-    "variant": "默认",
-    "relFile": "chat-avatars/compact/yoshinon-d5c9993edd.webp",
-    "artPath": "/art/chat-avatars/compact/yoshinon-d5c9993edd.webp"
-  }
-];
+  [
+    "mio_astral",
+    "崇宫澪",
+    "零番灵装",
+    "chat-avatars/compact/mio_astral-fe4603b855.webp"
+  ],
+  [
+    "origami_winter",
+    "鸢一折纸",
+    "来禅冬服",
+    "chat-avatars/compact/origami_winter-4f3d245260.webp"
+  ],
+  [
+    "origami_long_winter",
+    "鸢一折纸",
+    "长发冬制服",
+    "chat-avatars/compact/origami_long_winter-ea0f9fcac1.webp"
+  ],
+  [
+    "origami_summer",
+    "鸢一折纸",
+    "来禅夏服",
+    "chat-avatars/compact/origami_summer-84717ebb63.webp"
+  ],
+  [
+    "origami_jacket",
+    "鸢一折纸",
+    "日常外套",
+    "chat-avatars/compact/origami_jacket-edcf8f37bf.webp"
+  ],
+  [
+    "origami_casual",
+    "鸢一折纸",
+    "假日私服",
+    "chat-avatars/compact/origami_casual-08fb730f12.webp"
+  ],
+  [
+    "origami_ast",
+    "鸢一折纸",
+    "AST兵装",
+    "chat-avatars/compact/origami_ast-55111c526e.webp"
+  ],
+  [
+    "origami_rindo",
+    "鸢一折纸",
+    "龙胆兵装",
+    "chat-avatars/compact/origami_rindo-c3397dd177.webp"
+  ],
+  [
+    "origami_mordred",
+    "鸢一折纸",
+    "莫德雷德",
+    "chat-avatars/compact/origami_mordred-13ff704742.webp"
+  ],
+  [
+    "origami_spirit",
+    "鸢一折纸",
+    "神威灵装",
+    "chat-avatars/compact/origami_spirit-cd9a5c1b33.webp"
+  ],
+  [
+    "origami_inverse",
+    "鸢一折纸",
+    "反转灵装",
+    "chat-avatars/compact/origami_inverse-cca39c57d4.webp"
+  ],
+  [
+    "nia_casual",
+    "本条二亚",
+    "红框眼镜·紫针织衫",
+    "chat-avatars/compact/nia_casual-b71ef8d4ce.webp"
+  ],
+  [
+    "nia_daily_face",
+    "本条二亚",
+    "日常近照",
+    "chat-avatars/compact/nia_daily_face-da15fa7e3e.webp"
+  ],
+  [
+    "nia_astral",
+    "本条二亚",
+    "修女灵装",
+    "chat-avatars/compact/nia_astral-b978b589e2.webp"
+  ],
+  [
+    "nia_partial_inverse",
+    "本条二亚",
+    "半反转灵装",
+    "chat-avatars/compact/nia_partial_inverse-f5080a24f9.webp"
+  ],
+  [
+    "kurumi_winter",
+    "时崎狂三",
+    "来禅冬服",
+    "chat-avatars/compact/kurumi_winter-54a854e798.webp"
+  ],
+  [
+    "kurumi_detective",
+    "时崎狂三",
+    "侦探黑风衣",
+    "chat-avatars/compact/kurumi_detective-adc28bdbcf.webp"
+  ],
+  [
+    "kurumi_campus",
+    "时崎狂三",
+    "大学生日常衬衫",
+    "chat-avatars/compact/kurumi_campus-ff6c6657e4.webp"
+  ],
+  [
+    "kurumi_gothic",
+    "时崎狂三",
+    "哥特私服",
+    "chat-avatars/compact/kurumi_gothic-d4a9a58e86.webp"
+  ],
+  [
+    "kurumi_rose",
+    "时崎狂三",
+    "绯花洋装",
+    "chat-avatars/compact/kurumi_rose-98e93d2e8e.webp"
+  ],
+  [
+    "kurumi_astral",
+    "时崎狂三",
+    "神威灵装",
+    "chat-avatars/compact/kurumi_astral-17b3db0818.webp"
+  ],
+  [
+    "kurumi_rasiel",
+    "时崎狂三",
+    "修女灵装",
+    "chat-avatars/compact/kurumi_rasiel-9008ae0499.webp"
+  ],
+  [
+    "kurumi_crimson",
+    "时崎狂三",
+    "绯衣梦魇",
+    "chat-avatars/compact/kurumi_crimson-5bf2deac15.webp"
+  ],
+  [
+    "yoshino_casual",
+    "冰芽川四糸乃",
+    "蓝帽私服",
+    "chat-avatars/compact/yoshino_casual-7f7e2c954a.webp"
+  ],
+  [
+    "yoshino_sunhat",
+    "冰芽川四糸乃",
+    "夏日草帽",
+    "chat-avatars/compact/yoshino_sunhat-fbf6bf5321.webp"
+  ],
+  [
+    "yoshino_astral",
+    "冰芽川四糸乃",
+    "神威灵装",
+    "chat-avatars/compact/yoshino_astral-c444f6e1c1.webp"
+  ],
+  [
+    "yoshino_siryon",
+    "冰芽川四糸乃",
+    "冰结冻铠",
+    "chat-avatars/compact/yoshino_siryon-0498b693f9.webp"
+  ],
+  [
+    "kotori_white",
+    "五河琴里",
+    "白发带私服",
+    "chat-avatars/compact/kotori_white-1bb3983e65.webp"
+  ],
+  [
+    "kotori_school_white",
+    "五河琴里",
+    "白发带冬校服",
+    "chat-avatars/compact/kotori_school_white-108e0e9fcc.webp"
+  ],
+  [
+    "kotori_summer_white",
+    "五河琴里",
+    "白发带夏校服",
+    "chat-avatars/compact/kotori_summer_white-eda4fc3d75.webp"
+  ],
+  [
+    "kotori_school",
+    "五河琴里",
+    "国中冬服",
+    "chat-avatars/compact/kotori_school-e70ab3f825.webp"
+  ],
+  [
+    "kotori_summer",
+    "五河琴里",
+    "国中夏服",
+    "chat-avatars/compact/kotori_summer-0f3647b61b.webp"
+  ],
+  [
+    "kotori_casual",
+    "五河琴里",
+    "缎带私服",
+    "chat-avatars/compact/kotori_casual-01d88a621c.webp"
+  ],
+  [
+    "kotori_commander",
+    "五河琴里",
+    "司令官装",
+    "chat-avatars/compact/kotori_commander-f54ce552a9.webp"
+  ],
+  [
+    "kotori_astral",
+    "五河琴里",
+    "神威灵装",
+    "chat-avatars/compact/kotori_astral-aacb452999.webp"
+  ],
+  [
+    "mukuro_school",
+    "星宫六喰",
+    "深色校园外套",
+    "chat-avatars/compact/mukuro_school-df445287b0.webp"
+  ],
+  [
+    "mukuro_astral",
+    "星宫六喰",
+    "神威灵装",
+    "chat-avatars/compact/mukuro_astral-954f4c948b.webp"
+  ],
+  [
+    "mukuro_released",
+    "星宫六喰",
+    "解放灵装",
+    "chat-avatars/compact/mukuro_released-bea67863e5.webp"
+  ],
+  [
+    "natsumi_casual",
+    "镜野七罪",
+    "日常私服",
+    "chat-avatars/compact/natsumi_casual-6f219827e0.webp"
+  ],
+  [
+    "natsumi_adult",
+    "镜野七罪",
+    "成人伪装",
+    "chat-avatars/compact/natsumi_adult-0175327949.webp"
+  ],
+  [
+    "natsumi_child",
+    "镜野七罪",
+    "本相灵装",
+    "chat-avatars/compact/natsumi_child-05987b67e2.webp"
+  ],
+  [
+    "kaguya_school",
+    "八舞耶俱矢",
+    "来禅校服",
+    "chat-avatars/compact/kaguya_school-3fa6da7647.webp"
+  ],
+  [
+    "kaguya_casual",
+    "八舞耶俱矢",
+    "日常私服",
+    "chat-avatars/compact/kaguya_casual-5cda661e4b.webp"
+  ],
+  [
+    "kaguya_astral",
+    "八舞耶俱矢",
+    "神威灵装",
+    "chat-avatars/compact/kaguya_astral-358978e331.webp"
+  ],
+  [
+    "kazamachi_yamai",
+    "八舞姐妹",
+    "风待八舞",
+    "chat-avatars/compact/kazamachi_yamai-66ac312b03.webp"
+  ],
+  [
+    "yuzuru_school",
+    "八舞夕弦",
+    "来禅校服",
+    "chat-avatars/compact/yuzuru_school-fd137427ae.webp"
+  ],
+  [
+    "yuzuru_casual",
+    "八舞夕弦",
+    "日常私服",
+    "chat-avatars/compact/yuzuru_casual-137a48a2ac.webp"
+  ],
+  [
+    "yuzuru_astral",
+    "八舞夕弦",
+    "神威灵装",
+    "chat-avatars/compact/yuzuru_astral-4c0bc0f4e3.webp"
+  ],
+  [
+    "miku_school",
+    "诱宵美九",
+    "龙胆寺校服",
+    "chat-avatars/compact/miku_school-0072a051ad.webp"
+  ],
+  [
+    "miku_casual",
+    "诱宵美九",
+    "针织私服",
+    "chat-avatars/compact/miku_casual-32023a6576.webp"
+  ],
+  [
+    "miku_astral",
+    "诱宵美九",
+    "神威灵装",
+    "chat-avatars/compact/miku_astral-984a378a4a.webp"
+  ],
+  [
+    "tohka_winter",
+    "夜刀神十香",
+    "来禅冬服",
+    "chat-avatars/compact/tohka_winter-1d9c51426e.webp"
+  ],
+  [
+    "tohka_summer",
+    "夜刀神十香",
+    "来禅夏服",
+    "chat-avatars/compact/tohka_summer-89a4a67f56.webp"
+  ],
+  [
+    "tohka_casual",
+    "夜刀神十香",
+    "日常私服",
+    "chat-avatars/compact/tohka_casual-019d49acdb.webp"
+  ],
+  [
+    "tohka_pink",
+    "夜刀神十香",
+    "夏季粉色私服",
+    "chat-avatars/compact/tohka_pink-38daed67a8.webp"
+  ],
+  [
+    "tohka_school_sword",
+    "夜刀神十香",
+    "冬服执剑",
+    "chat-avatars/compact/tohka_school_sword-63dbf7f242.webp"
+  ],
+  [
+    "tohka_limited",
+    "夜刀神十香",
+    "制服外限定灵装",
+    "chat-avatars/compact/tohka_limited-ed48904d39.webp"
+  ],
+  [
+    "tohka_dual",
+    "夜刀神十香",
+    "双人格融合·双剑",
+    "chat-avatars/compact/tohka_dual-1d8dace052.webp"
+  ],
+  [
+    "tohka_fused_sword",
+    "夜刀神十香",
+    "合成创世之剑",
+    "chat-avatars/compact/tohka_fused_sword-fa0a2cd08c.webp"
+  ],
+  [
+    "tohka_astral",
+    "夜刀神十香",
+    "神威灵装",
+    "chat-avatars/compact/tohka_astral-003347e331.webp"
+  ],
+  [
+    "tohka_halvanhelev",
+    "夜刀神十香",
+    "灭杀皇",
+    "chat-avatars/compact/tohka_halvanhelev-dd080e15bc.webp"
+  ],
+  [
+    "tohka_inverse",
+    "夜刀神十香",
+    "反转灵装",
+    "chat-avatars/compact/tohka_inverse-82c5980879.webp"
+  ],
+  [
+    "tenka_inverse",
+    "夜刀神十香",
+    "夜刀神天香",
+    "chat-avatars/compact/tenka_inverse-d46e926e3a.webp"
+  ],
+  [
+    "tohka_dea",
+    "夜刀神十香",
+    "创世灵装",
+    "chat-avatars/compact/tohka_dea-880d5ec2d6.webp"
+  ],
+  [
+    "tohka_beast",
+    "夜刀神十香",
+    "野兽态",
+    "chat-avatars/compact/tohka_beast-6c2f405b12.webp"
+  ],
+  [
+    "rinne_winter",
+    "园神凛祢",
+    "来禅冬服",
+    "chat-avatars/compact/rinne_winter-a3a3f59208.webp"
+  ],
+  [
+    "rinne_summer",
+    "园神凛祢",
+    "来禅夏服",
+    "chat-avatars/compact/rinne_summer-96ecd2f735.webp"
+  ],
+  [
+    "rinne_casual",
+    "园神凛祢",
+    "居家开衫",
+    "chat-avatars/compact/rinne_casual-2720c73614.webp"
+  ],
+  [
+    "rinne_astral",
+    "园神凛祢",
+    "支配者灵装",
+    "chat-avatars/compact/rinne_astral-ad218c5695.webp"
+  ],
+  [
+    "rio_astral",
+    "园神凛绪",
+    "乐园继承态",
+    "chat-avatars/compact/rio_astral-86f1cf168d.webp"
+  ],
+  [
+    "ren_astral",
+    "莲",
+    "瘴毒净土",
+    "chat-avatars/compact/ren_astral-569e9d8fd5.webp"
+  ],
+  [
+    "maria_school",
+    "或守鞠亚",
+    "来禅冬服",
+    "chat-avatars/compact/maria_school-f3c011e4fc.webp"
+  ],
+  [
+    "maria_casual",
+    "或守鞠亚",
+    "粉色假日私服",
+    "chat-avatars/compact/maria_casual-3604c076fb.webp"
+  ],
+  [
+    "maria_astral",
+    "或守鞠亚",
+    "人工白灵装",
+    "chat-avatars/compact/maria_astral-64de11ba76.webp"
+  ],
+  [
+    "marina_casual",
+    "或守鞠奈",
+    "黑色洋装",
+    "chat-avatars/compact/marina_casual-b536bc69ff.webp"
+  ],
+  [
+    "marina_astral",
+    "或守鞠奈",
+    "人工黑灵装",
+    "chat-avatars/compact/marina_astral-14803a25c5.webp"
+  ],
+  [
+    "mayuri_astral",
+    "万由里",
+    "雷霆圣堂",
+    "chat-avatars/compact/mayuri_astral-0d514d1d4f.webp"
+  ],
+  [
+    "sq_shido_summer",
+    "五河士道",
+    "夏服",
+    "dialogue/squares/sq-shido-summer-d8f5627754.webp"
+  ],
+  [
+    "sq_shido_winter",
+    "五河士道",
+    "冬服",
+    "dialogue/squares/sq-shido-winter-27775bfae6.webp"
+  ],
+  [
+    "sq_shido_combat",
+    "五河士道",
+    "共鸣",
+    "dialogue/squares/sq-shido-combat-424338af66.webp"
+  ],
+  [
+    "sq_shiori_school",
+    "五河士织",
+    "冬服",
+    "dialogue/squares/sq-shiori-school-95080cf132.webp"
+  ],
+  [
+    "sq_shiori_summer",
+    "五河士织",
+    "夏服",
+    "dialogue/squares/sq-shiori-summer-0e83d211e2.webp"
+  ],
+  [
+    "sq_shiori_casual",
+    "五河士织",
+    "私服",
+    "dialogue/squares/sq-shiori-casual-165a9d244e.webp"
+  ],
+  [
+    "sq_shiori_apron",
+    "五河士织",
+    "围裙",
+    "dialogue/squares/sq-shiori-apron-20d641c35b.webp"
+  ],
+  [
+    "sq_shiori_maid",
+    "五河士织",
+    "女仆",
+    "dialogue/squares/sq-shiori-maid-86ad4b7395.webp"
+  ],
+  [
+    "sq_shiori_idol",
+    "五河士织",
+    "偶像",
+    "dialogue/squares/sq-shiori-idol-2dbd308dd0.webp"
+  ],
+  [
+    "sq_shiori_yukata",
+    "五河士织",
+    "浴衣",
+    "dialogue/squares/sq-shiori-yukata-5a76656b0b.webp"
+  ],
+  [
+    "sq_shiori_combat",
+    "五河士织",
+    "共鸣",
+    "dialogue/squares/sq-shiori-combat-dc7c528f80.webp"
+  ],
+  [
+    "ai_school",
+    "山吹亚衣",
+    "school",
+    "chat-avatars/compact/ai_school-08b020b263.webp"
+  ],
+  [
+    "artemisia_cr",
+    "阿尔缇米希亚",
+    "cr",
+    "chat-avatars/compact/artemisia_cr-f12f5dce98.webp"
+  ],
+  [
+    "ast_trooper",
+    "AST队员",
+    "trooper",
+    "chat-avatars/compact/ast_trooper-d4f960990f.webp"
+  ],
+  [
+    "dem_wizard",
+    "DEM魔术师",
+    "wizard",
+    "chat-avatars/compact/dem_wizard-a8e9c8a6a0.webp"
+  ],
+  [
+    "ellen_pendragon",
+    "艾莲·梅瑟斯",
+    "pendragon",
+    "chat-avatars/compact/ellen_pendragon-107acdd58a.webp"
+  ],
+  [
+    "hibiki_portrait",
+    "绯衣响",
+    "portrait",
+    "chat-avatars/compact/hibiki_portrait-050c9f292e.webp"
+  ],
+  [
+    "jessica_scarlet",
+    "洁西卡·贝里",
+    "scarlet",
+    "chat-avatars/compact/jessica_scarlet-b7fe5c5092.webp"
+  ],
+  [
+    "kannazuki_officer",
+    "神无月恭平",
+    "officer",
+    "chat-avatars/compact/kannazuki_officer-72e15b7501.webp"
+  ],
+  [
+    "karen_secretary",
+    "嘉莲·梅瑟斯",
+    "secretary",
+    "chat-avatars/compact/karen_secretary-e418857a13.webp"
+  ],
+  [
+    "mai_school",
+    "叶樱麻衣",
+    "school",
+    "chat-avatars/compact/mai_school-564da652c2.webp"
+  ],
+  [
+    "mana_casual",
+    "崇宫真那",
+    "casual",
+    "chat-avatars/compact/mana_casual-d3df328dac.webp"
+  ],
+  [
+    "mana_murakumo",
+    "崇宫真那",
+    "murakumo",
+    "chat-avatars/compact/mana_murakumo-e533e1aa17.webp"
+  ],
+  [
+    "mana_vanargandr",
+    "崇宫真那",
+    "vanargandr",
+    "chat-avatars/compact/mana_vanargandr-52c209f149.webp"
+  ],
+  [
+    "mii_school",
+    "藤袴美衣",
+    "school",
+    "chat-avatars/compact/mii_school-4721bb7ddb.webp"
+  ],
+  [
+    "mikie_ast",
+    "冈峰美纪惠",
+    "ast",
+    "chat-avatars/compact/mikie_ast-a6bea9a748.webp"
+  ],
+  [
+    "nibecol_paper",
+    "nibecol_paper",
+    "默认",
+    "chat-avatars/compact/nibecol_paper-b6e3e3e292.webp"
+  ],
+  [
+    "phantom",
+    "幻影",
+    "默认",
+    "chat-avatars/compact/phantom-57a3b94a01.webp"
+  ],
+  [
+    "reine_coat",
+    "村雨令音",
+    "coat",
+    "chat-avatars/compact/reine_coat-609dfd0b4b.webp"
+  ],
+  [
+    "reine_officer",
+    "村雨令音",
+    "officer",
+    "chat-avatars/compact/reine_officer-e924bb3b04.webp"
+  ],
+  [
+    "ryoko_ast",
+    "ryoko_ast",
+    "默认",
+    "chat-avatars/compact/ryoko_ast-a7edd7538e.webp"
+  ],
+  [
+    "shido_combat",
+    "五河士道",
+    "combat",
+    "chat-avatars/compact/shido_combat-e868645698.webp"
+  ],
+  [
+    "shido_summer",
+    "五河士道",
+    "summer",
+    "chat-avatars/compact/shido_summer-fdbd5e33c9.webp"
+  ],
+  [
+    "shido_winter",
+    "五河士道",
+    "winter",
+    "chat-avatars/compact/shido_winter-2f27093b69.webp"
+  ],
+  [
+    "shiori_apron",
+    "五河士织",
+    "apron",
+    "chat-avatars/compact/shiori_apron-1399cdd45b.webp"
+  ],
+  [
+    "shiori_casual",
+    "五河士织",
+    "casual",
+    "chat-avatars/compact/shiori_casual-a9cc3518a1.webp"
+  ],
+  [
+    "shiori_combat",
+    "五河士织",
+    "combat",
+    "chat-avatars/compact/shiori_combat-2a55e7d577.webp"
+  ],
+  [
+    "shiori_idol",
+    "五河士织",
+    "idol",
+    "chat-avatars/compact/shiori_idol-e9f5b57afa.webp"
+  ],
+  [
+    "shiori_maid",
+    "五河士织",
+    "maid",
+    "chat-avatars/compact/shiori_maid-7950e684d9.webp"
+  ],
+  [
+    "shiori_school",
+    "五河士织",
+    "school",
+    "chat-avatars/compact/shiori_school-e92205b8b4.webp"
+  ],
+  [
+    "shiori_summer",
+    "五河士织",
+    "summer",
+    "chat-avatars/compact/shiori_summer-d7c7a133fb.webp"
+  ],
+  [
+    "shiori_yukata",
+    "五河士织",
+    "yukata",
+    "chat-avatars/compact/shiori_yukata-665e7f2905.webp"
+  ],
+  [
+    "tamae_daily",
+    "tamae_daily",
+    "默认",
+    "chat-avatars/compact/tamae_daily-8e9dd8f521.webp"
+  ],
+  [
+    "tonomachi_school",
+    "殿町宏人",
+    "school",
+    "chat-avatars/compact/tonomachi_school-ef1e2b5c5d.webp"
+  ],
+  [
+    "westcott_demon",
+    "维斯考特",
+    "demon",
+    "chat-avatars/compact/westcott_demon-ba27fef1e0.webp"
+  ],
+  [
+    "white_queen",
+    "白之女王",
+    "默认",
+    "chat-avatars/compact/white_queen-5c1fe93317.webp"
+  ],
+  [
+    "woodman_chairman",
+    "艾略特·伍德曼",
+    "chairman",
+    "chat-avatars/compact/woodman_chairman-c16cc9ba30.webp"
+  ],
+  [
+    "woodman_odin",
+    "艾略特·伍德曼",
+    "odin",
+    "chat-avatars/compact/woodman_odin-319518562d.webp"
+  ],
+  [
+    "woodman_wodan",
+    "艾略特·伍德曼",
+    "wodan",
+    "chat-avatars/compact/woodman_wodan-43ae423b07.webp"
+  ],
+  [
+    "yoshinon",
+    "四糸奈",
+    "默认",
+    "chat-avatars/compact/yoshinon-d5c9993edd.webp"
+  ]
+]
+  .map(([key,roleName,variant,relFile])=>({key,roleName,variant,relFile,artPath:'/art/'+relFile}));
 export const BUILTIN_MAP_COVERS = [
   '/art/map/tengu-tower-night.webp',
   '/art/map/raizen-2-4-dusk.webp',

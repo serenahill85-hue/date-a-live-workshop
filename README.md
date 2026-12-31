@@ -2,6 +2,10 @@
 
 《约会大作战》SillyTavern 角色卡极简创意工坊全栈站点、卡内桥接入口脚本与【约战·开场建档】联动工程。
 
+从开场封面「创意工坊」、酒馆底栏、魔杖「约战终端」或小手机设置进入。在线更新在封面「更多」里，另三个入口也保留。悬浮球只提供剧情推进、地图、小手机和 Gal 剧场。
+
+玩家确认安装后，优先用酒馆原生接口按字段合并世界书，保留未改条目的扩展字段和原书镜像。文件夹里的脚本留在原位。暂停时按部件身份保存本地设置。若刚更新或回退过角色脚本，请保存未提交的输入并刷新酒馆，再改工坊脚本。
+
 ## 许可范围
 
 本项目的原创源代码采用 [MIT 许可证](LICENSE)。
@@ -33,7 +37,9 @@ node ../tools/verify-privacy.mjs
 
 测试会在临时目录生成预览并在结束后清理。独立检查已有构建时，可在 `site/` 执行 `npm run build:entry -- --check` 和 `npm run build:opening -- --check`。核验只读取文件，发现与当前环境配置或源码不一致时会失败。
 
-手动预览时，在 `site/` 将环境变量 `HOST` 设为 `localhost`，运行 `npm run build:opening` 和 `npm start`，然后打开 [本地开场页](http://localhost:8790/opening-preview.html)。如果自定义了 `PUBLIC_ORIGIN`，请在构建预览和启动服务时使用同一地址。
+双仓并排时，运行 `node tools/build-opening.mjs` 后可直接打开 `preview/opening-preview.html` 或 `site/web/opening-preview.html`。本地文件预览从 `site/web/art/` 读头像和预览图，从相邻的主卡仓读海报、原画。测试作品在线联动需要本地服务。
+
+启动联动预览时，在 `site/` 将环境变量 `HOST` 设为 `localhost`，运行 `npm run build:opening` 和 `npm start`，然后打开 [本地开场页](http://localhost:8790/opening-preview.html)。如果自定义了 `PUBLIC_ORIGIN`，请在构建预览和启动服务时使用同一地址。
 
 ## 从主卡更新
 

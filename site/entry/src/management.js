@@ -149,6 +149,7 @@ export async function migrateWorks(host, dialogs, target, source, siteOrigin) {
       await executeImportPlan(host,plan);
       count++;
     } catch (err) {
+      if (err.worldbookPending || host.writeSignal?.aborted) throw err;
       failures.push(plan.work.title+' · '+err.message);
     }
   }

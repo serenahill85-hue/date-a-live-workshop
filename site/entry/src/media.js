@@ -8,6 +8,7 @@ import { sha256Hex } from '../../shared/digest.js';
 import { avatarKey, partImageHashes } from '../../shared/parts.js';
 import { MEDIA_ORIGINS } from '../../shared/media-origins.js';
 import { BUILTIN_AVATARS } from '../../shared/card-catalog.js';
+import { GAL_AUDIO_SLOTS } from '../../shared/gal-audio-slots.js';
 
 const IDB_NAME = 'dal-phone-media-v1';
 const IDB_STORE = 'images';
@@ -170,8 +171,11 @@ export function applyRuntimeMediaHooks(host, ledger) {
         gal.standee.push({...d, workId, images});
       } else if (kind === 'scene') {
         gal.scene.push({...d, workId, day:imageUrl(d.day), dusk:imageUrl(d.dusk), night:imageUrl(d.night)});
-      } else if (kind === 'audio') gal.audio.push({...d, workId, url:d.url || audioUrl(d)});
-      else if (kind === 'sticker') stickers.push({...d, workId, hash:d.image, image:imageUrl(d.image)});
+      } else if (kind === 'audio') {
+        // 旧作品也在装载时按同一份曲库分类，不改台账或发布包。
+        const replacesBuiltin = GAL_AUDIO_SLOTS.some(slot => slot.kind === d.kind && slot.id === d.id);
+        gal.audio.push({...d, workId, replacesBuiltin, url:d.url || audioUrl(d)});
+      } else if (kind === 'sticker') stickers.push({...d, workId, hash:d.image, image:imageUrl(d.image)});
       else if (kind === 'phone_preset') presets.push({...d, workId});
       else if (kind === 'theme') themes.push({...d, workId, homeHash:d.home, chatHash:d.chat, home:imageUrl(d.home), chat:imageUrl(d.chat)});
     }

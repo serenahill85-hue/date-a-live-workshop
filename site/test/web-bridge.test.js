@@ -84,17 +84,35 @@ test('超时后回收独立端口，旧回信不会落入重试请求', async t 
   await assert.rejects(retry, /读取失败/);
 });
 
-test('自定义协议继续只接收直接父窗口的回执', async t => {
+test('自定义协议通过独立端口接收兄弟沙箱回执，不能以空来源伪造', async t => {
   const { callHost, parent, emit, requests } = await loadBridge(t, 'tauri://localhost');
   const pending = callHost('status', {}, 1000);
   const request = requests[0];
   assert.equal(request.target, '*');
-  assert.deepEqual(request.ports, []);
+  assert.equal(request.ports.length,1);
   emit({ parent }, 'null', response(request, 'wrong sibling'));
   emit({ parent }, 'tauri://localhost', response(request, 'wrong sibling'));
   emit(parent, 'https://unrelated.example', response(request, 'wrong origin'));
-  emit(parent, 'null', response(request, 'tauri'));
+  request.ports[0].postMessage(response(request,'tauri'));
   assert.equal(await pending, 'tauri');
+});
+
+test('原生壳的返回键通过弹窗专用回信端口到达，普通空来源消息没有权限关窗', async t=>{
+  let closed=0;
+  const old=globalThis.document;
+  globalThis.document={querySelector:()=>({requestClose(){closed++}})};
+  t.after(()=>{globalThis.document=old});
+  const {callHost,requests}=await loadBridge(t,'tauri://localhost');
+  const ready=callHost('dialogState',{open:true});
+  const [req]=requests;
+  req.ports[0].postMessage(response(req,true));
+  await ready;
+  const back=req.ports[1];
+  assert.ok(back);
+  const done=once(back,'close');
+  back.postMessage({ns:'dal-workshop',dir:'back'});
+  await done;
+  assert.equal(closed,1);
 });
 
 test('返回只认父窗口及其来源匹配的直属脚本，原生壳的空来源仍限父窗口', async t => {

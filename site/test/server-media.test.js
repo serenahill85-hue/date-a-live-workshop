@@ -89,6 +89,14 @@ test('14 类同源契约、预设白名单、主题数据与奇遇编译在浏�
   assert.deepEqual(compareParsedUpload(null, parsed).items.map(p => p.kind), ['story_pack', 'phone_preset']);
 });
 
+test('开局模板只随剧情模式发布所选章节与具体事件',()=>{
+  const draft={gender:'男',world:'shido-in',routeStart:'main:m_v1',routeEvent:'m_v1:2:2'};
+  const copy=anchor=>normalizePart('save',{name:'约会',draft:{...draft,anchor}}).draft;
+  assert.equal(copy(true).routeEvent,draft.routeEvent);
+  assert.equal(copy(false).routeEvent,undefined);
+  assert.equal(copy(false).routeStart,undefined);
+});
+
 test('音频识别区分 Ogg Opus、Vorbis、MP3 和仅改名的文件，外链只允许 HTTPS', () => {
   assert.ok(isAudioFile(oggHeader('opus'), 'opus'));
   assert.ok(isAudioFile(oggHeader('opus'), 'ogg'));
@@ -173,8 +181,13 @@ test('七类作品上传、预设脱敏与自包含下载。按选项收集立�
   }
   const selected = await api(`/api/works/${result.id}/bundle?ords=0,4`);
   assert.deepEqual(selected.parts.map(p => p.kind), ['standee', 'phone_preset']);
+  assert.deepEqual(selected.parts.map(p => p.ord), [0, 4]);
   assert.deepEqual(Object.keys(selected.images), [a, b]);
   assert.deepEqual(selected.audio, {});
+  const sparse = await api(`/api/works/${result.id}/bundle?ords=7,3,3,,`);
+  assert.deepEqual(sparse.parts, [bundle.parts[3], bundle.parts[7]]);
+  assert.deepEqual(sparse.audio, bundle.audio);
+  assert.deepEqual(sparse.images, {});
   const uploaded = await post('/api/parse', Buffer.from(JSON.stringify(bundle)));
   assert.deepEqual(uploaded.items.map(p => p.kind), parts.map(p => p.kind));
   const bad = data => post('/api/works', { title: '缺图', parts: [{ kind: 'standee', data }] }, 400);

@@ -116,3 +116,28 @@ test('动态席位开局模板完整往返，第四位以后的敏感字段和�
   assert.equal(preserved.customSpirits[2].id,'oc-5');
   assert.equal(preserved.customSpirits[6].id,'oc-13');
 });
+
+test('P22 开局作品保留玩家和世界补充原文，发布时沿用本局词条的脚本限制',()=>{
+  const draft={world:'none',gender:'男',playerSupplement:'{{user}} 在海边长大。\n',worldSupplement:'小镇空置多年。'};
+  const saved=normalizeSave({name:'小镇',draft});
+  const actual=upload({format:'约战开局存档',saves:[saved]}).saves[0].draft;
+  for (const key of ['playerSupplement','worldSupplement']) {
+    assert.equal(actual[key],draft[key]);
+    assert.throws(()=>normalizeSave({draft:{...draft,[key]:'<% bad %>'}}),/模板|脚本/);
+  }
+});
+
+test('P22 发布、下载和再导入开局作品保留本局词条，不带编辑器私有字段，旧模板仍能读取',()=>{
+  const lore={uid:1100000012,slot:12,title:'渡口',keys:['渡口','/舟{1,3}/i'],content:'  {{user}} 留下了纸条。\n',constant:false,enabled:false};
+  const draft={world:'none',gender:'女',extraLore:[{...lore,localId:'不要分享'}, {title:'雾',content:'山里起雾了',constant:true}]};
+  const save=normalizeSave({name:'渡口',draft});
+  const copy=upload({format:'约战开局存档',saves:[save]}).saves[0].draft;
+  assert.deepEqual(copy.extraLore[0],lore);
+  assert.equal(copy.extraLore[1].enabled,true);
+  assert.equal(copy.extraLore[1].uid,1100000001);
+  assert.deepEqual(copy.extraLore[1].keys,[]);
+  assert.ok(draft.extraLore[0].localId);
+  assert.deepEqual(normalizeSave({draft:{world:'none',gender:'女'}}).draft.extraLore,[]);
+  for(const unsafe of [{title:'<% bad %>'},{keys:['{{setvar::x::1}}']},{content:'<script>void 0</script>'}])
+    assert.throws(()=>normalizeSave({draft:{...draft,extraLore:[{...lore,...unsafe}]}}),/模板|脚本/);
+});

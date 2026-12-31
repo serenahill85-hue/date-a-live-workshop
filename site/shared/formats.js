@@ -1,7 +1,7 @@
 // 发布台本机解析与服务器对照共用。
 import { PROTECTED_OPENING_ENTRY_NAMES, PROTECTED_OPENING_UIDS } from './card-catalog.js';
 import {
-  protectedScript,
+  protectedScript, LOGIC, POSITION, ROLE,
   PartError,
   INVERSE_FIELDS,
   KINDS,
@@ -18,18 +18,7 @@ import {
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const positive = v => (typeof v === 'number' && v > 0 ? v : null);
-const LOGIC = ['and_any', 'not_all', 'not_any', 'and_all'];
-const POSITION = [
-  'before_character_definition',
-  'after_character_definition',
-  'before_author_note',
-  'after_author_note',
-  'at_depth',
-  'before_example_messages',
-  'after_example_messages',
-  'outlet',
-];
-const ROLE = ['system', 'user', 'assistant'];
+
 
 export function rawFromCardBook(entry) {
   const x = isObj(entry.extensions) ? entry.extensions : {};
@@ -311,7 +300,6 @@ export function parseJsonUpload(json, filename = '') {
   }
 
   for (const r of out.regexes) r.id ??= globalThis.crypto?.randomUUID?.() ?? null;
-  for (const s of out.scripts) s.id ??= globalThis.crypto?.randomUUID?.() ?? null;
 
   const total =
     out.spirits.length +

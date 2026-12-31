@@ -4,6 +4,7 @@ import { exportWork } from './bundle.js';
 import { extractFromCard, preparePublishDraft } from './extract.js';
 import { clearRecord, managementInfo, migrateWorks } from './management.js';
 import { inspectCardMismatch, loadCurrentLedger } from './store.js';
+import { withWriteBudget } from '../../shared/card-write-lock.js';
 
 async function confirmImport(overlay, plan) {
   if (!plan.needsArmConfirm) return true;
@@ -23,11 +24,69 @@ export async function importBundle(host, overlay, bundle, ords, trial = false) {
   return executeImportPlan(host, plan);
 }
 
+const validOrd = n => Number.isSafeInteger(n) && n >= 0;
+
+function detailOrds(values) {
+  const ids = Array.isArray(values) ? values.map(n => typeof n === 'string' && /^\d+$/.test(n.trim()) ? Number(n) : n) : [];
+  if (!ids.length || !ids.every(validOrd)) throw new Error('请选择要导入的部件。');
+  return [...new Set(ids)].sort((a,b)=>a-b);
+}
+
+function partOrds(rows) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const ids = rows.map(p => p?.ord);
+  return ids.every(validOrd) && new Set(ids).size === ids.length ? ids : null;
+}
+
+function installedOrds(item) {
+  if (!item) return null;
+  const count = (item.selectedParts ?? item.records)?.length;
+  for (const rows of [item.parts, item.records]) {
+    const ids = partOrds(rows);
+    if (ids && ids.length === count) return ids.sort((a,b)=>a-b);
+  }
+  return null;
+}
+
 export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishDraft, clearPendingPublishDraft, setUpdates }) {
   let writing = false;
   const normalizedSiteOrigin = new URL(siteOrigin).origin;
 
-  async function handleAction(action, payload = {}, dialogs = overlay) {
+  // 详情页按本次勾选导入。更新先按旧序号取子集，再按原部件的类型、操作与目标核对身份。
+  async function importRemote(host, dialogs, ledger, id, {selectedOrds, revision} = {}) {
+    const item = Object.hasOwn(ledger.installed, id) ? ledger.installed[id] : null;
+    const ords = selectedOrds != null ? detailOrds(selectedOrds) : installedOrds(item);
+    const url = normalizedSiteOrigin + '/api/works/' + encodeURIComponent(id) + '/bundle';
+    const changed = '作品已变动，请返回详情页重新选择。';
+    async function load(ids) {
+      const bundle = await host.fetchJson(url + (ids ? '?ords=' + ids.join(',') : ''));
+      if (String(bundle.work?.id) !== id || !Array.isArray(bundle.parts) ||
+          (revision != null && revision !== bundle.work.revision)) throw new Error(changed);
+      const current = await loadCurrentLedger(host);
+      const now = current.installed[id];
+      if (current.bookName !== ledger.bookName || Boolean(item) !== Boolean(now) ||
+          item?.installedAt !== now?.installedAt || item?.paused !== now?.paused) {
+        throw new Error('主书或安装记录已变化，请刷新后再试。');
+      }
+      return bundle;
+    }
+    let bundle = await load(ords);
+    // 不把残缺响应当成主动取消勾选。旧版只回了子集、却缺少原始编号时，更新用整包重算。
+    const received = new Set(partOrds(bundle.parts));
+    const complete = !ords || ords.every(n => received.has(n));
+    if (selectedOrds == null && item) {
+      let plan = complete && buildSyncPlan(host, bundle, item, Boolean(ords));
+      if (!plan) {
+        bundle = await load(null);
+        plan = buildSyncPlan(host, bundle, item);
+      }
+      return importBundle(host, dialogs, {...bundle, parts:plan.parts});
+    }
+    if (!complete) throw new Error(changed);
+    return importBundle(host, dialogs, bundle, ords);
+  }
+
+  async function handleAction(host, action, payload, dialogs, backPort) {
     overlay.markConnected?.();
     if (action === 'status') {
       const ledger = await loadCurrentLedger(host);
@@ -55,7 +114,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       return { ok: true };
     }
     if (action === 'dialogState') {
-      overlay.setDialogOpen?.(Boolean(payload.open));
+      overlay.setDialogOpen?.(Boolean(payload.open),backPort);
       return {ok:true};
     }
     if (action === 'close') {
@@ -96,17 +155,7 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     if (action === 'importWork') {
       const workId = String(payload?.workId || '').trim();
       if (!workId) throw new Error('缺少作品 ID');
-      const bookName = (await host.getCharBookNames()).primary;
-      const bundle = await host.fetchJson(normalizedSiteOrigin + '/api/works/' + encodeURIComponent(workId) + '/bundle');
-      if (String(bundle.work?.id) !== workId) throw new Error('当前作品已变化，请返回详情页重新选择。');
-      const ledger = await loadCurrentLedger(host);
-      if (ledger.bookName !== (bookName || '')) throw new Error('主书已切换，请重新确认作品。');
-      // 已导入页的单件更新不带勾选。详情页显式传入的选择始终优先。
-      if (payload.selectedOrds == null && Object.hasOwn(ledger.installed, workId)) {
-        const selected = buildSyncPlan(host, bundle, ledger.installed[workId]);
-        return importBundle(host, dialogs, {...bundle, parts:selected.parts});
-      }
-      return importBundle(host, dialogs, bundle, payload.selectedOrds);
+      return importRemote(host, dialogs, await loadCurrentLedger(host), workId, payload);
     }
 
     if (action === 'importBatch') {
@@ -121,18 +170,16 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
       });
       if (!ok) return { cancelled: true };
       let done = 0;
+      const failures = [];
       for (const wid of workIds) {
-        const bundle = await host.fetchJson(`${normalizedSiteOrigin}/api/works/${encodeURIComponent(wid)}/bundle`);
-        const current = await loadCurrentLedger(host);
-        if (current.bookName !== ledger.bookName || String(bundle.work?.id) !== wid) {
-          throw new Error('主书或作品已变更，请重新确认。');
+        try {
+          if (!(await importRemote(host, dialogs, ledger, wid)).cancelled) done++;
+        } catch (err) {
+          if (err.worldbookPending || host.writeSignal.aborted) throw err;
+          failures.push((ledger.installed[wid]?.title || wid)+' · '+err.message);
         }
-        if (!Object.hasOwn(current.installed, wid)) continue;
-        const selected = buildSyncPlan(host, bundle, current.installed[wid]);
-        if ((await importBundle(host, dialogs, {...bundle,parts:selected.parts})).cancelled) continue;
-        done++;
       }
-      return { ok: true, count: done };
+      return { ok: true, count: done, failures };
     }
 
     if (action === 'uninstallWork') {
@@ -179,15 +226,20 @@ export function attachHostBridge(host, overlay, { siteOrigin, getPendingPublishD
     }
     if (writes) writing = true;
     try {
-      // 仅向支持进度通知的本次请求报告弹窗，旧版网页依旧只收到最终结果。
-      const dialogs = msg.pauseForConfirmation === true ? {
-        async confirmArmed(options) {
-          reply({dir:'confirm', waiting:true});
-          try { return await overlay.confirmArmed(options); }
-          finally { reply({dir:'confirm', waiting:false}); }
-        },
-      } : overlay;
-      const result = await handleAction(msg.action, msg.payload || {}, dialogs);
+      const limit = Math.min(14_500,Math.max(1,(Number(msg.timeoutMs)||15_000)-200));
+      const result = await withWriteBudget((signal,pause)=>{
+        const target={...host,ledgerOwner:host,writeSignal:signal,fetchJson:(url,init)=>host.fetchJson(url,{...init,signal})};
+        const dialogs={confirmArmed:options=>{
+          if(signal.aborted)throw signal.reason;
+          return pause(async()=>{
+            const notify=waiting=>{if(msg.pauseForConfirmation===true)reply({dir:'confirm',waiting})};
+            notify(true);
+            try { return await overlay.confirmArmed(options); }
+            finally { notify(false); }
+          });
+        }};
+        return handleAction(target,msg.action,msg.payload||{},dialogs,e.ports?.[1]);
+      },limit);
       reply({ ok: true, result });
     } catch (err) {
       reply({ ok: false, error: err?.message || '执行失败' });

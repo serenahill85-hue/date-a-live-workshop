@@ -44,3 +44,36 @@ export function toast(message, tone = 'info') {
   root.appendChild(item);
   setTimeout(() => item.remove(), 3400);
 }
+
+// 复用登录框的样式、Esc 和卡内返回键。只有主动提交会返回内容。
+export function actionDialog({title,message,input,value='',action,rows=4}) {
+  const dlg = $('#loginDialog');
+  if (!dlg || dlg.open) return Promise.resolve(null);
+  dlg.setAttribute('aria-labelledby','wsActionTitle');
+  dlg.innerHTML = `<div class="ws-auth">
+    <header><h2 id="wsActionTitle">${esc(title)}</h2></header>
+    <form>
+      ${message ? '<p>'+esc(message)+'</p>' : ''}
+      ${input ? `<label class="ws-field">${esc(input)}<textarea class="ws-textarea" rows="${rows}">${esc(value)}</textarea></label>` : ''}
+      <div class="ws-auth-buttons">
+        <button type="button" class="btn" data-cancel>取消</button>
+        <button type="submit" class="btn primary">${esc(action)}</button>
+      </div>
+    </form></div>`;
+  const field = input && $('textarea',dlg), cancel = $('[data-cancel]',dlg);
+  return new Promise(resolve=>{
+    let answer=null;
+    dlg.addEventListener('close',()=>{
+      dlg.replaceChildren();
+      resolve(answer);
+    },{once:true});
+    cancel.onclick=()=>dlg.close();
+    $('form',dlg).addEventListener('submit',event=>{
+      event.preventDefault();
+      answer=field ? field.value : true;
+      dlg.close();
+    });
+    dlg.showModal();
+    (field || cancel).focus?.();
+  });
+}

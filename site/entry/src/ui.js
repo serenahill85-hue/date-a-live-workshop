@@ -6,6 +6,8 @@
 
 import { KIND_LABEL, OP_LABEL } from '../../shared/parts.js';
 import { managementInfo } from './management.js';
+import { downloadBlob } from '../../web/js/lib/download.js';
+import { withWriteBudget } from '../../shared/card-write-lock.js';
 
 const WATCHDOG_MS = 15_000;
 
@@ -184,7 +186,12 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
   let isLive = false;
   let watchdogTimer = null;
   let pendingModalFinish = null;
-  let webDialog = false, priorFocus = null;
+  let webDialog = false, backPort, priorFocus = null;
+  function setDialogOpen(open,port) {
+    webDialog=open;
+    backPort?.close();
+    backPort=port;
+  }
   function announce(open) {
     const win = host.win;
     if (win.CustomEvent) win.dispatchEvent(new win.CustomEvent('dal-workshop-visibility', {detail:{open}}));
@@ -225,7 +232,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     const needNavigate = !iframe.src || Boolean(opts.path) || Boolean(opts.reload) || !isLive;
     if (needNavigate) {
       isLive = false;
-      webDialog = false;
+      setDialogOpen(false);
       iframe.src = url;
       clearTimeout(watchdogTimer);
       watchdogTimer = setTimeout(() => {
@@ -269,7 +276,14 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     const buttons = offlineBox.querySelectorAll('button');
     buttons.forEach(btn => { btn.disabled = true; });
     try {
-      return await onOfflineAction?.(action, bookName, payload);
+      return await withWriteBudget((signal,pause)=>{
+        const local={...host,ledgerOwner:host,writeSignal:signal};
+        const dialogs={confirmArmed:opts=>{
+          if(signal.aborted)throw signal.reason;
+          return pause(()=>confirmArmed(opts));
+        }};
+        return onOfflineAction?.(action,bookName,payload,local,dialogs);
+      });
     } catch (err) {
       iframe.style.display = 'none';
       offlineBox.classList.add('is-visible');
@@ -287,11 +301,13 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     }
   }
 
-  async function renderOfflineManager(ledger,report) {
+  async function renderOfflineManager(ledger,report,signal) {
+    if(signal?.aborted)return;
     iframe.style.display = 'none';
     offlineBox.classList.add('is-visible');
     const list = Object.values(ledger.installed || {});
     const {migration,missingBackups,warning} = await managementInfo(host,ledger);
+    if(signal?.aborted)return;
     offlineBox.innerHTML = `
       <div data-off-error role="alert">${escHtml(warning || '')}</div>
       <h3>本地应急管理</h3>
@@ -382,11 +398,8 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
       btn.onclick = async () => {
         const bundle = await runOffline('export', ledger.bookName, {workId:btn.dataset.offExport});
         if (!bundle) return;
-        const link = doc.createElement('a');
-        link.href = host.win.URL.createObjectURL(new Blob([JSON.stringify(bundle)],{type:'application/json'}));
-        link.download = '约战工坊-' + bundle.work.title.replace(/[\\/:*?"<>|]/g,'_') + '.json';
-        link.click();
-        setTimeout(()=>host.win.URL.revokeObjectURL(link.href),4000);
+        const name = '约战工坊-' + bundle.work.title.replace(/[\\/:*?"<>|]/g,'_') + '.json';
+        downloadBlob(new Blob([JSON.stringify(bundle)],{type:'application/json'}),name,host.win);
       };
     });
     offlineBox.querySelectorAll('[data-off-uninst]').forEach(btn => {
@@ -447,8 +460,10 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
       iframe.style.display = 'block';
       iframe.focus?.();
     } else if (webDialog) {
-      iframe.contentWindow.postMessage({ns:'dal-workshop',dir:'back'}, new URL(siteOrigin).origin);
-      webDialog = false;
+      const message={ns:'dal-workshop',dir:'back'};
+      if(backPort)backPort.postMessage(message);
+      else iframe.contentWindow.postMessage(message, new URL(siteOrigin).origin);
+      setDialogOpen(false);
     } else close();
     return true;
   }
@@ -460,6 +475,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
   };
   doc.addEventListener('keydown', onKeydown, true);
   function destroy() {
+    setDialogOpen(false);
     close();
     clearTimeout(watchdogTimer);
     doc.removeEventListener('keydown', onKeydown, true);
@@ -473,7 +489,7 @@ export function createWorkshopOverlay(host, { siteOrigin, onOfflineAction }) {
     markConnected,
     back,
     isOpen: () => isOpen,
-    setDialogOpen(open) { webDialog = open; },
+    setDialogOpen,
     get contentWindow() {
       return iframe.contentWindow;
     },

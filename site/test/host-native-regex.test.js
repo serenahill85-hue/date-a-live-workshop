@@ -12,11 +12,14 @@ function setup() {
   const original = [row('one',2), row('two',1), row('changed',0)];
   const char = {avatar:'约战.png',data:{extensions:{regex_scripts:structuredClone(original)}}};
   const ctx = {characterId:0,characters:[char],groupId:null,
-    async writeExtensionField(id,key,value) {
-      assert.equal(Number(id),0);
-      assert.equal(key,'regex_scripts');
-      char.data.extensions[key] = structuredClone(value);
-    }};
+    writeExtensionFieldBulk:()=>assert.fail('不调用无时限的批量写入接口')};
+  const fetch=async (url,init)=>{
+    assert.equal(url,'/api/characters/merge-attributes');
+    const {avatar,data:{extensions}}=JSON.parse(init.body);
+    assert.equal(avatar,'约战.png');assert.ok(init.signal);
+    assert.deepEqual(Object.keys(extensions),['regex_scripts']);
+    return {ok:true};
+  };
   const current = () => char.data.extensions.regex_scripts;
   const helper = {
     getTavernRegexes:() => current().map(regexFromTavern),
@@ -28,7 +31,7 @@ function setup() {
       })));
     },
   };
-  return {host:createStHost({SillyTavern:{getContext:()=>ctx},TavernHelper:helper}),current,original,ctx,helper};
+  return {host:createStHost({SillyTavern:{getContext:()=>ctx},TavernHelper:helper,fetch}),current,original,ctx,helper};
 }
 
 test('P21 按 ID 调序和新增正则时保留原生字段，只停用的行只改 disabled', async () => {

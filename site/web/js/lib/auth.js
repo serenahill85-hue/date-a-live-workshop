@@ -2,6 +2,7 @@
 import { $, esc, icon } from './dom.js';
 import { api, getToken, setToken } from './api.js';
 import { callHost, embedded } from './bridge.js';
+import { downloadBlob } from './download.js';
 
 export const authState = {
   user: null,
@@ -72,13 +73,7 @@ const post = (path, body) => api(path, { method: 'POST', body });
 function downloadCard(code) {
   const value = ['约战工坊 · 创作者恢复卡', location.origin, '', code, '',
     '在工坊登录页选择「使用已有通行码登录」。', '此码可以登录和管理作品，请勿转发。重新生成后旧码失效。'].join('\r\n');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob(['\uFEFF', value], { type: 'text/plain;charset=utf-8' }));
-  link.download = '约战工坊-创作者恢复卡.txt';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  downloadBlob(new Blob(['\uFEFF', value], { type: 'text/plain;charset=utf-8' }), '约战工坊-创作者恢复卡.txt');
 }
 
 function accountDialog() {

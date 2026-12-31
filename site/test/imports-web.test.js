@@ -112,15 +112,40 @@ test('我的作品和管理页分别显示作者撤回与管理员下架，更�
  t.mock.method(globalThis,'fetch',async url=>Response.json(String(url).includes('overview') ?
   {works,users:[],reports:[],maxUploadCeilingMb:10,defaultMaxUploadMb:1}:{user:authState.user,works,likes:[]}));
  const view=await page(null,()=>({}));
- assert.match(view.html,/作者撤回/);assert.match(view.html,/管理员下架/);assert.match(view.html,/&lt;重审&gt;/);
- assert.doesNotMatch(view.html,/removed\/edit/);assert.match(view.html,/withdrawn\/edit/);
+  await setImmediate();
+  const published=view.querySelector('#myPublished').innerHTML;
+  assert.match(published,/作者撤回/);assert.match(published,/管理员下架/);assert.match(published,/&lt;重审&gt;/);
+  assert.doesNotMatch(published,/removed\/edit/);assert.match(published,/withdrawn\/edit/);
  const {renderAdmin}=await import('../web/js/views/admin.js');
  await renderAdmin(view);
  assert.match(view.html,/作者撤回/);assert.match(view.html,/管理员下架/);
  assert.match(view.html,/data-restore-work="removed"/);assert.doesNotMatch(view.html,/data-restore-work="withdrawn"/);
 });
 
+test('创作者资料读取尚未返回时，已导入页仍能立即展示本机管理入口',async t=>{
+  const {authState}=await import('../web/js/lib/auth.js'), me=Promise.withResolvers();
+  authState.user={role:'user'};t.after(()=>{authState.user=null});
+  t.mock.method(globalThis,'fetch',async url=>url==='/api/me'?me.promise:Response.json({updates:[]}));
+  let visible;
+  const rendering=page({...before,installed:{one:{title:'离线作品',workId:'one',local:true}}},()=>({}))
+    .then(v=>{visible=v.html});
+  await setImmediate();
+  me.resolve(Response.json({user:authState.user,works:[],likes:[]}));
+  assert.match(visible,/离线作品/);
+  await rendering;
+});
+
 test('工坊帮助区分本局专属词条与跨存档原生世界书',async()=>{
  const text=await (await import('node:fs/promises')).readFile(new URL('../web/js/views/guide.js',import.meta.url),'utf8');
  assert.match(text,/本局专属词条.*当前聊天/);assert.doesNotMatch(text,/新建的世界书条目会写入共享主书/);
+ assert.match(text,/开局模板/);assert.doesNotMatch(text,/读取存档|约战开局备份/);
+});
+
+test('已导入页批量同步遇到卡死也在 15 秒内归还控制权',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json({updates:[]}));
+  const v=await page({...before,installed:{one:{workId:'one',title:'演示'}}},()=>({cancelled:true}));
+  const timers=[],old=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{timers.push(ms);return old(fn,ms,...args)});
+  await v.querySelector('#btnReinstallAll').click();
+  assert.ok(timers.includes(15_000));assert.ok(timers.every(ms=>ms<=15_000));
 });

@@ -24,7 +24,10 @@ function fixture() {
       });
     }};
   ctx.saveWorldInfo=()=>assert.fail('不得写共享书或备份');
-  const win={DALOpeningWorldbook:api,__DAL_PHONE_WORKSHOP__:phone,SillyTavern:{getContext:()=>ctx},confirm:()=>true};
+  ctx.POPUP_TYPE={CONFIRM:2};ctx.POPUP_RESULT={AFFIRMATIVE:1};
+  ctx.callGenericPopup=async (content,type)=>{assert.equal(type,2);assert.match(content.textContent,/本局|移出/);return 1};
+  const win={DALOpeningWorldbook:api,__DAL_PHONE_WORKSHOP__:phone,SillyTavern:{getContext:()=>ctx},
+    document:{createElement:()=>({})},confirm:()=>assert.fail('沙箱内不可用')};
   const host={win,notifyCardChanged(){calls.push('notify');},
     readGlobalVar(){return [{libId:'local:澄',spirit:{name:'澄',aliases:'小澄',personality:'喜欢旧书'}}];}};
   return {host,ctx,phone,state,projection,calls};
@@ -52,12 +55,12 @@ test('工坊增减席位只随候选变量保存，不读取主书，不覆盖�
 test('换席取消、保存失败、确认时切聊天或切卡均不通知成功，拒绝群聊',async()=>{
   for(const kind of ['cancel','fail','chat','avatar','group','other page']) {
     const {host,ctx,state,projection,calls}=fixture();
-    host.win.confirm=()=>{
+    ctx.callGenericPopup=async()=>{
       if(kind==='chat') ctx.chatId='新聊天';
       if(kind==='avatar') ctx.characters[0].avatar='别的卡.png';
       if(kind==='group') ctx.groupId=0;
       if(kind==='other page') projection.openingId='新开局';
-      return kind!=='cancel';
+      return kind!=='cancel'?1:0;
     };
     ctx.refuse=kind==='fail';
     const result=changeSeat(host,1,'local:澄');
@@ -68,6 +71,15 @@ test('换席取消、保存失败、确认时切聊天或切卡均不通知成�
   }
   const {ctx,host}=fixture();ctx.groupId=0;
   await assert.rejects(getSeats(host),/单人|群聊|切换/);
+});
+
+test('3.4 通讯录等待页内确认，取消和返回不写入，不调用 WebView 原生确认',async()=>{
+  const {host,ctx,calls}=fixture(),decision=Promise.withResolvers();
+  ctx.callGenericPopup=()=>decision.promise;
+  const pending=changeSeat(host,1,'local:澄');
+  await new Promise(setImmediate);assert.deepEqual(calls,[]);
+  decision.resolve(null);
+  assert.deepEqual(await pending,{cancelled:true});assert.deepEqual(calls,[]);
 });
 
 test('从角色库继续加入第四席并移出，保留当前聊天的高位席号，拒绝伪造席号',async()=>{

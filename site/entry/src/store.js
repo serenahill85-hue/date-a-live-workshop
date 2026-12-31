@@ -11,7 +11,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 function syncBookName(host) {
   const ctx = host.win?.SillyTavern?.getContext?.();
   const card = ctx?.characters?.[ctx.characterId];
-  return card?.data?.extensions?.world || currentBooks.get(host) || '';
+  return card?.data?.extensions?.world || currentBooks.get(host.ledgerOwner || host) || '';
 }
 
 function readRoot(host) {
@@ -71,7 +71,7 @@ export function loadLedger(host, bookName = syncBookName(host)) {
 export async function loadCurrentLedger(host, primaryBook) {
   if (primaryBook === undefined) primaryBook = (await host.getCharBookNames?.())?.primary;
   const name = primaryBook || '';
-  currentBooks.set(host, name);
+  currentBooks.set(host.ledgerOwner || host, name);
   return loadLedger(host, name);
 }
 
@@ -90,6 +90,7 @@ export function captureLedger(host, key = LEDGER_VAR, backup = LEDGER_LS) {
 export async function saveWithBackup(host, key, backup, value, label) {
   host.beforeStoreWrite?.(key, backup);
   const wrote = await host.writeGlobalVar(key, value);
+  if(host.writeSignal?.aborted)throw host.writeSignal.reason;
   try {
     if (!host.win.localStorage?.setItem) throw new Error();
     host.win.localStorage.setItem(backup, JSON.stringify(value));
@@ -102,7 +103,7 @@ export async function saveWithBackup(host, key, backup, value, label) {
 export async function saveLedger(host, ledger) {
   const root = readBooks(host);
   const bookName = ledger.bookName ?? (await host.getCharBookNames?.())?.primary ?? '';
-  currentBooks.set(host, bookName);
+  currentBooks.set(host.ledgerOwner || host, bookName);
   const current = clone({ ...ledger, bookName });
   const next = { ...root, books: { ...root.books, [bookName]: current } };
   await saveWithBackup(host, LEDGER_VAR, LEDGER_LS, next, '工坊台账');
@@ -164,6 +165,20 @@ export function modBackups(host, ledger, { readOnly = false } = {}) {
         remove: () => put(name, null),
         saveLayers: layers => put(layerName, layers.length > 1 ? layers : null),
       };
+    },
+    // An added script has no lower original to carry personal changes.
+    // Persist just its private delta first. The original package and every
+    // existing backup stay intact until removal is acknowledged.
+    async archiveBeforeRemoval(targetKey,changes) {
+      const archive=modBackups(host,ledger);
+      const local=await archive.open({kind:'手改留档',targetKey});
+      local.stash({...local.original,...changes});
+      await archive.save();
+      const name=backupEntryName(ledger.bookName,'手改留档',targetKey,ledger);
+      const saved=(await host.ensureWorldbook(BACKUP_BOOK_NAME)).find(r=>r.name===name);
+      if(!saved)throw new Error('手改留档尚未确认，请重试。');
+      entries=entries.filter(row=>row.name!==name);
+      entries.push(saved);
     },
     async save() {
       if (dirty) await host.saveWorldbook(BACKUP_BOOK_NAME, entries);

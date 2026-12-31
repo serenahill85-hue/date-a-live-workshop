@@ -122,7 +122,6 @@ for (const [presetKey, label, url] of [
     roleName: segs[0],
     variant: segs.slice(1).join('·') || '默认',
     relFile: rel,
-    artPath: '/art/' + rel,
   });
 }
 
@@ -150,7 +149,6 @@ for (const [shortKey, file] of compactMap) {
     roleName,
     variant,
     relFile: rel,
-    artPath: `/art/${rel}`,
   });
 }
 
@@ -289,7 +287,8 @@ export const BUILTIN_CANON_NAMES = new Set([
   '八舞姐妹',
 ]);
 
-export const BUILTIN_AVATARS = ${JSON.stringify(builtInAvatars, null, 2)};
+export const BUILTIN_AVATARS = ${JSON.stringify(builtInAvatars.map(a=>[a.key,a.roleName,a.variant,a.relFile]), null, 2)}
+  .map(([key,roleName,variant,relFile])=>({key,roleName,variant,relFile,artPath:'/art/'+relFile}));
 export const BUILTIN_MAP_COVERS = [
   '/art/map/tengu-tower-night.webp',
   '/art/map/raizen-2-4-dusk.webp',
@@ -302,6 +301,9 @@ const generated = '// 由 tools/sync-from-card-dev.mjs 从主卡维护源码生�
 syncOutput(join(ROOT, 'site', 'shared', 'media-origins.js'),
   generated + 'export const MEDIA_ORIGINS = Object.freeze(' + JSON.stringify(origins, null, 2) + ');\n');
 syncOutput(join(ROOT, 'site', 'shared', 'card-catalog.js'), catalogModuleCode);
+const {normalizeLore} = require(join(CARD_DEV, 'src/frontend/opening/core/worldbook.js'));
+syncOutput(join(ROOT, 'site', 'shared', 'session-lore.js'),
+  generated + 'export ' + normalizeLore.toString().replace(/\r\n/g, '\n').replace(/^  /gm, '') + '\n');
 // Only the web catalogue and its server use the illustration list. Keep it out of the card entry graph.
 syncOutput(join(ROOT, 'site', 'shared', 'cg-catalog.js'), generated + `import { MEDIA_ORIGINS } from './media-origins.js';
 export const BUILTIN_CGS = ${JSON.stringify(cgItems, null, 2)}.map(row => ({...row, url: MEDIA_ORIGINS.cdn + row.url}));
@@ -343,8 +345,10 @@ if (existsSync(phoneConfig)) {
 if (existsSync(galCatalog)) {
   const gal = require(galCatalog);
   const places = gal.listLocations().map(({id, name}) => ({id, name}));
+  syncOutput(join(ROOT, 'site', 'shared', 'gal-audio-slots.js'), generated +
+    `export const GAL_AUDIO_SLOTS = ${JSON.stringify(gal.listAudioSlots(), null, 2)};\n`);
   syncOutput(join(ROOT, 'site', 'shared', 'gal-catalog.js'), generated +
-    `export const GAL_AUDIO_SLOTS = ${JSON.stringify(gal.listAudioSlots(), null, 2)};\n` +
+    `export { GAL_AUDIO_SLOTS } from './gal-audio-slots.js';\n` +
     `export const GAL_LOCATIONS = ${JSON.stringify(places, null, 2)};\n`);
 }
 

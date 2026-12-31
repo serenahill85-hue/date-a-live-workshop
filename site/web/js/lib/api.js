@@ -28,16 +28,29 @@ export async function api(path, { method = 'GET', body = null, headers = {}, raw
     reqHeaders['Content-Type'] = 'application/json';
     payload = JSON.stringify(body);
   }
-  const res = await fetch(path, { method, headers: reqHeaders, body: payload });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (res.status === 401 && token) setToken('');
-    const err = new Error(data.message || `请求失败 (${res.status})`);
-    err.code = data.error || 'http-error';
-    err.status = res.status;
-    throw err;
+  const controller=new AbortController();
+  let timer;
+  async function request() {
+    const res = await fetch(path, { method, headers: reqHeaders, body: payload, signal:controller.signal });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      if (!controller.signal.aborted && res.status === 401 && token && token===getToken()) setToken('');
+      const err = new Error(data?.message || `请求失败 (${res.status})`);
+      err.code = data?.error || 'http-error';
+      err.status = res.status;
+      throw err;
+    }
+    if(!data || typeof data!=='object')throw new Error('工坊未返回有效的 JSON，请检查网络后重试。');
+    return data;
   }
-  return data;
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>{
+      reject(new Error('工坊请求超时，请检查网络后重试。'));
+      controller.abort();
+    },12_000);
+  });
+  try { return await Promise.race([request(),timeout]); }
+  finally { clearTimeout(timer); }
 }
 
 export function qs(params) {

@@ -28,9 +28,14 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
   (function() {
     var apiOrigin = ${JSON.stringify(cleanOrigin)};
     window.__DAL_PREVIEW_API_ORIGIN__ = apiOrigin;
-    window.__DAL_PREVIEW_ART_BASE__ = apiOrigin + '/art';
+    if (location.protocol === 'file:') {
+      // 两个预览入口指向同一份紧凑头像，海报和原画由并排的主卡仓提供。
+      const repo = new URL(location.pathname.endsWith('/site/web/opening-preview.html') ? '../../' : '../',location);
+      window.__DAL_PREVIEW_ART_BASE__ = new URL('site/web/art',repo).href;
+      window.__DAL_PREVIEW_ROOT__ = new URL('../date-a-live-card-dev/',repo).href;
+    } else window.__DAL_PREVIEW_ART_BASE__ = apiOrigin + '/art';
 
-    // 在浏览器预览环境中模拟轻量 TavernHelper 内存仓库，使点击「创意工坊 -> 一键导入」在预览页中也能真实跑通并实时同步到左侧精灵列表！
+    // 在浏览器预览环境中模拟轻量 TavernHelper 内存仓库，使点击「创意工坊 -> 一键导入」在预览页中也能真实跑通并实时同步到角色库！
     if (!window.TavernHelper) {
       var memVars = {};
       try {
@@ -38,7 +43,7 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
         if (savedVars) memVars = JSON.parse(savedVars) || {};
       } catch (e) {}
 
-      // 默认预置 2 位样板精灵与 1 份样板存档，开箱即可在 P2 左栏「工坊与自建」及 P1「读取存档」中点击体验
+      // 默认预置 2 位样板精灵与 1 份样板存档，开箱即可在 P2「角色库选入」及 P1「开局模板」中点击体验
       if (!Array.isArray(memVars.dal_workshop_spirits) || !memVars.dal_workshop_spirits.length) {
         memVars.dal_workshop_spirits = [
           {
@@ -54,7 +59,7 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
               powerTier: 'AA-AAA',
               encounter: 's1',
               avatar: ${JSON.stringify(`preset:${BUILTIN_AVATARS[18]?.key || BUILTIN_AVATARS[0].key}`)},
-              diskAvatar: apiOrigin + ${JSON.stringify(BUILTIN_AVATARS[18]?.artPath || BUILTIN_AVATARS[0].artPath)},
+              diskAvatar: location.protocol === 'file:' ? '' : apiOrigin + ${JSON.stringify(BUILTIN_AVATARS[18]?.artPath || BUILTIN_AVATARS[0].artPath)},
               appearance: '银蓝色及腰长发，瞳色如黎明前的深海，常服为宽松针织开衫配百褶裙。',
               personality: '安静慢热，习惯在随身携带的星历手账里记录星轨与心事。',
               background: '常在夜晚的天宫塔顶独自观测空间震余波的夜行精灵。',
@@ -75,7 +80,7 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
               powerTier: 'B-A',
               encounter: 's1',
               avatar: ${JSON.stringify(`preset:${BUILTIN_AVATARS[28]?.key || BUILTIN_AVATARS[1].key}`)},
-              diskAvatar: apiOrigin + ${JSON.stringify(BUILTIN_AVATARS[28]?.artPath || BUILTIN_AVATARS[1].artPath)},
+              diskAvatar: location.protocol === 'file:' ? '' : apiOrigin + ${JSON.stringify(BUILTIN_AVATARS[28]?.artPath || BUILTIN_AVATARS[1].artPath)},
               appearance: '浅雪色短发配淡青发带，怀中总抱着一只修剪整齐的铃兰花篮。',
               personality: '礼貌温柔但对机械噪音高度敏感，受惊时身周飘落不融细雪。',
               background: '隐居在天宫市商店街尽头温室花房打工的温和精灵。',
@@ -193,7 +198,7 @@ export function buildOpeningArtifacts(siteOrigin = process.env.PUBLIC_ORIGIN || 
     '<html lang="zh-CN">',
     '<head>',
     '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
     '<title>【本地验收预览】约会大作战 · 开场建档 + 创意工坊联动</title>',
     '<style>',
     baseCss,

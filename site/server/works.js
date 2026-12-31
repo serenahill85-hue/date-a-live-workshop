@@ -425,8 +425,10 @@ export function workRoutes(router, { db, config, limiter }) {
 
     const imageHashes = new Set();
     const audioFiles = new Map();
-    const ords = ctx.query.get('ords')?.split(',').map(Number);
-    const parts = partRows.filter(p => !ords || ords.includes(p.ord)).map(p => {
+    // 空字段不是第 0 件。只为所选原始序号收集媒体，保持数据库中的编号与顺序。
+    const query = ctx.query.get('ords');
+    const ords = query == null ? null : new Set(query.split(',').filter(s => /^\d+$/.test(s.trim())).map(Number));
+    const parts = partRows.filter(p => !ords || ords.has(p.ord)).map(p => {
       const data = p.data ? JSON.parse(p.data) : null;
       for (const image of partImageHashes(p.kind, data)) imageHashes.add(image);
       if (p.kind === 'audio' && data?.hash) audioFiles.set(data.hash, data.ext);

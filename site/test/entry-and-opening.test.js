@@ -20,6 +20,7 @@ import { avatarKey, normalizeEntry, normalizeRegex, normalizeSpirit, workHashInp
 import { extractFromCard } from '../entry/src/extract.js';
 import { upsertLibrarySpirit } from '../entry/src/spirits.js';
 import { createStHost } from '../entry/src/host.js';
+import { regexFromTavern } from '../shared/formats.js';
 import { startWorkshopEntry } from '../entry/src/main.js';
 import { applyRuntimeMediaHooks } from '../entry/src/media.js';
 import { sha256Hex } from '../shared/digest.js';
@@ -44,8 +45,15 @@ function createMockHostEnvironment() {
   };
   let regexes = [];
   let scripts = [];
+  const card={avatar:'约战.png',data:{extensions:{regex_scripts:[],tavern_helper:{scripts:[],variables:{}}}}};
+  const ctx={characterId:0,characters:[card],persist:async (avatars,key,value)=>{
+    if(key==='regex_scripts')regexes=value.map(regexFromTavern);
+    card.data.extensions[key]=value;
+    return {updated:avatars};
+  }};
 
   const mockWin = {
+    SillyTavern:{getContext:()=>ctx},
     __TAURI__: true,
     location: { protocol: 'tauri:', host: 'localhost', origin: 'tauri://localhost' },
     navigator: { userAgent: 'Mozilla/5.0 TauriTavern' },
@@ -59,8 +67,15 @@ function createMockHostEnvironment() {
       assets: [{ id: 'origami.CG-01', roleKey: 'origami', roleName: '鸢一折纸', sceneId: 'CG-01', kind: 'cg', title: '苍穹拔刃', stageMin: '陌生', rating: 'safe' }],
     },
     dispatchEvent: () => {},
-    async fetch(url) {
+    async fetch(url,init) {
       const s = String(url);
+      if (s==='/api/characters/merge-attributes') {
+        const {avatar,data:{extensions}}=JSON.parse(init.body);
+        const [key]=Object.keys(extensions);
+        const result=await ctx.persist([avatar],key,extensions[key]);
+        return {ok:result.updated.includes(avatar)};
+      }
+      if (s==='/api/characters/get') return {ok:true,json:()=>structuredClone(card)};
       if (s === '/api/images/upload') {
         // 模拟 TauriTavern 返回不带前导斜杠的相对路径
         return {
@@ -97,8 +112,8 @@ function createMockHostEnvironment() {
       replaceTavernRegexes: async l => {
         regexes = l;
       },
-      getScriptTrees: async () => scripts,
-      replaceScriptTrees: async l => {
+      getScriptTrees: () => scripts,
+      replaceScriptTrees: l => {
         scripts = l;
       },
     },
@@ -120,7 +135,7 @@ test('工坊检查不会给尚在导入的主书或备份书写入空数组',asy
     if (situation === 'names-api-missing') { delete th.getWorldbookNames; delete books[main]; }
     const before = structuredClone(books);
     for (const key of ['createWorldbook', 'replaceWorldbook', 'updateWorldbookWith']) th[key] = (...args) => calls.push([key, args[0]]);
-    mockWin.SillyTavern = {getContext:()=>({loadWorldInfo:()=>({entries:{}}), saveWorldInfo:(n)=>calls.push(['disk',n])})};
+    Object.assign(mockWin.SillyTavern.getContext(),{loadWorldInfo:()=>({entries:{}}), saveWorldInfo:(n)=>calls.push(['disk',n])});
     host.fetchJson = () => { calls.push(['network']);return {hasUpdate:true}; };
     const ledger=await loadCurrentLedger(host);
     ledger.installed.one={records:[{kind:'entry',op:'replace',name:'原件',targetKey:'原件'}]};
@@ -473,6 +488,15 @@ test('工坊预览直接拼接主卡同步的运行模块、桥接与启动代�
   assert.ok(previewHtml === readFileSync(join(root, 'site/web/opening-preview.html'), 'utf8'));
   assert.ok(previewHtml.includes('dal-title-subactions'), '预览页应包含 P1 双排副操作栏样式');
   assert.ok(previewHtml.includes('DALWorkshop'), '预览页应内联卡内工坊入口桥接层');
+  // file 预览不依赖本地工坊服务，预览目录与网页目录共用同一份已同步头像。
+  const seed = previewHtml.split('window.__DAL_PREVIEW_API_ORIGIN__')[1].split('if (!window.TavernHelper)')[0];
+  for (const rel of ['preview','site/web']) {
+    const location = new URL('file:///fixture/workshop/' + rel + '/opening-preview.html');
+    const win = {};
+    runInNewContext('window.__DAL_PREVIEW_API_ORIGIN__' + seed, {window:win,location,URL,apiOrigin:'http://localhost:8790'});
+    assert.equal(new URL(win.__DAL_PREVIEW_ART_BASE__ + '/',location).pathname,'/fixture/workshop/site/web/art/');
+    assert.equal(new URL(win.__DAL_PREVIEW_ROOT__,location).pathname,'/fixture/date-a-live-card-dev/');
+  }
   const b64 = /<script src="data:text\/javascript;charset=utf-8;base64,([A-Za-z0-9+/=]+)"/.exec(previewHtml)?.[1];
   assert.ok(b64);
   const decoded = Buffer.from(b64, 'base64').toString('utf8');
@@ -499,7 +523,9 @@ function mountOpeningBridge() {
     return {
       addEventListener(type, fn) { this[type] = fn; },
       removeEventListener(type, fn) { if (this[type] === fn) delete this[type]; },
-      appendChild() {}, after() {}, setAttribute() {}, querySelector() { return null; },
+      children: [], appendChild(node) { this.children.push(node); }, append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children=nodes; }, showModal() { this.open=true; },
+      after() {}, setAttribute() {}, querySelector() { return null; },
     };
   }
   const document = {
@@ -510,7 +536,7 @@ function mountOpeningBridge() {
     },
   };
   const win = {
-    prompt: () => '新模板',
+    document, prompt: () => assert.fail('内嵌页面不能调用原生输入框'),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     addEventListener(type, fn) { listeners.set(type, fn); },
     removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
@@ -522,19 +548,29 @@ function mountOpeningBridge() {
   const modules = readFileSync(join(repoRoot, 'opening/base/runtime.modules.js'), 'utf8');
   const bridge = readFileSync(join(repoRoot, 'opening/workshop-bridge.js'), 'utf8');
   runInNewContext(modules + '\n;\n' + bridge, win);
+  const draft={world:'shido-in',customSpirits:[],playerKind:'existing',identity:'shido-self'};
   win.DALOpeningWorkshopExt.mount({
     window: win, document, core: win.DALOpeningCore, lifetime: win.DALOpeningLifetime,
-    getDraft: () => ({ world: 'shido-in', customSpirits: [] }),
+    getDraft: () => draft,
   });
-  return { storage, listeners, timers, nodes };
+  return { storage, listeners, timers, nodes, document };
 }
 
 test('工坊开场离线保存满 30 份时保留旧模板并提示', async () => {
-  const { storage, nodes } = mountOpeningBridge();
+  const { storage, nodes, document } = mountOpeningBridge();
   const key = 'dal-saves-backup:v1';
   const before = JSON.stringify({ slots: Array.from({ length: 30 }, (_, i) => ({ id: 'old-' + i })) });
   storage.set(key, before);
-  nodes.get('btnP7SaveSlot').click();
+  const task=nodes.get('btnP7SaveSlot').click();
+  const dialog=document.body.children.find(el=>el.open);
+  const input=dialog.children.find(node=>node.className==='dal-input');
+  const actions=dialog.children.find(node=>node.className==='dal-editor-actions');
+  assert.match(dialog.children.find(node=>node.className==='dal-hint').textContent,/跨聊天共用.*30 份/);
+  assert.match(input.value,/^五河士道/);
+  input.value='新模板';
+  actions.children.find(node=>node.textContent==='保存').onclick();
+  dialog.onclose();
+  await task;
   await new Promise(setImmediate);
   assert.ok(storage.get(key) === before, '不能把最早的存档挤掉');
   assert.match(nodes.get('openingSendStatus').textContent, /已满 30/);
@@ -587,6 +623,18 @@ test('已导入页不因校验重绘死循环，工坊与官方更新页分离',
   assert.doesNotMatch(guide, /添加书签/);
   assert.match(guide, /0 条.*刷新酒馆[\s\S]*备份.*导入角色卡的世界书.*覆盖同名书/);
   assert.match(guide, /重新处理变量.*无需再请求模型.*重试额外模型解析.*保留原文和变量/);
+});
+
+test('正文演出指南的三张 WebP 与文件名指纹一致', () => {
+  const guide = readFileSync(join(repoRoot, 'site/web/js/views/guide.js'), 'utf8');
+  const files = [...guide.matchAll(/\/art\/guide\/(v21-prose-[a-z]+-([a-f0-9]{10})\.webp)/g)];
+  assert.equal(new Set(files.map(([, name]) => name)).size, 3);
+  for (const [, name, hash] of files) {
+    const image = readFileSync(join(repoRoot, 'site/web/art/guide', name));
+    assert.equal(image.toString('ascii', 8, 12), 'WEBP');
+    assert.ok(image.length < 250_000, name);
+    assert.equal(createHash('sha256').update(image).digest('hex').slice(0, 10), hash);
+  }
 });
 
 test('多角色扩展导入精确保留「角色名 ↔ 头像」归属，卸载后干净回收', async () => {
@@ -721,9 +769,15 @@ test('工坊角色上传和本地角色库都拒绝不安全的变量名', async
   assert.deepEqual(loadSpiritLibrary(host), []);
 });
 
-test('普通作品首次安装和换版时先保存台账，最后仅替换一次脚本', async () => {
+test('3.4 普通作品首次安装和换版都只替换一次脚本，确认局部写盘后再保存台账', async () => {
   const h=createMockHostEnvironment(),th=h.mockWin.TavernHelper;
   const writes=[];
+  const ctx=h.mockWin.SillyTavern.getContext(), original=ctx.persist;
+  ctx.persist=async(...args)=>{
+    const result=await original(...args);
+    writes.push({op:'confirmed'});
+    return result;
+  };
   for(const key of ['replaceScriptTrees','insertOrAssignVariables']){
     const initial=th[key];th[key]=(...args)=>{writes.push({op:key});return initial(...args);};
   }
@@ -733,8 +787,9 @@ test('普通作品首次安装和换版时先保存台账，最后仅替换一�
     await executeImportPlan(h.host, buildImportPlan(h.host, { work: { id: 'demo', version },
       parts: [{ kind: 'script', op: 'add', data: { id: 'sc', name: '扩展', content: String(version) } }] }));
     assert.equal(h.writeLog.filter(w => w.op === 'replaceScriptTrees').length, 1);
-    assert.equal(h.writeLog.at(-1).op, 'replaceScriptTrees');
-    assert.ok(h.writeLog.some(w => w.op === 'insertOrAssignVariables'));
+    assert.equal(h.writeLog.filter(w=>w.op==='confirmed').length,1);
+    assert.ok(h.writeLog.findIndex(w=>w.op==='confirmed') < h.writeLog.findIndex(w=>w.op==='replaceScriptTrees'));
+    assert.equal(h.writeLog.at(-1).op,'insertOrAssignVariables');
     assert.equal((await loadCurrentLedger(h.host)).installed.demo.version, version);
     assert.equal((await h.host.getCharScripts())[0].content, String(version));
   }
@@ -771,7 +826,7 @@ test('批量同步只请求已安装作品，沿用原选择并识别调序，�
   } });
   assert.equal(reply.ok, true, reply.error);
   assert.equal(reply.result.count, 1);
-  assert.deepEqual(requests, [siteOrigin + '/api/works/installed/bundle']);
+  assert.deepEqual(requests, [siteOrigin + '/api/works/installed/bundle?ords=0']);
   assert.equal(books['约会大作战·主书'].find(e => e.name === '设定').content, 'new');
   assert.deepEqual(await host.getCharScripts(), []);
   assert.deepEqual(await host.getCharRegexes(), []);
@@ -825,6 +880,7 @@ async function syncFixture(t) {
   const origins = {cdn:'https://images.invalid/assets/', workshop:'https://studio.invalid'};
   source('src/media/origins.json', JSON.stringify(origins));
   source('src/frontend/opening/data/catalog.js', 'module.exports={SPIRITS:[]};');
+  source('src/frontend/opening/core/worldbook.js','module.exports={normalizeLore:function normalizeLore(rows){return rows ?? [];}};');
   source('src/frontend/panel/data/chat-avatar-files.json', '{}');
   source('src/frontend/panel/data/cg-catalog.js', 'module.exports={assets:[]};');
   source('src/frontend/panel/data/worldbook-projection-defaults.js', 'module.exports=[];');
@@ -856,6 +912,9 @@ test('主卡开场同步直接使用模块，即使脚本只有几十字节且�
     assert.equal(readFileSync(join(root,directory,name),'utf8'), value.trimEnd() + '\n');
   }
   assert.equal(readFileSync(join(root,'site/web/art/gal-fallback/room-day.webp'),'utf8'), 'fixture-image');
+  const {normalizeLore}=await import(pathToFileURL(join(root,'site/shared/session-lore.js')));
+  assert.deepEqual(normalizeLore(),[]);
+  assert.deepEqual(normalizeLore([{slot:7}]),[{slot:7}]);
   const meta = JSON.parse(readFileSync(join(root,'tools/base-meta.json'),'utf8'));
   assert.equal(meta.baseVersion, '9.2.7');
   assert.equal(meta.baseCardFile, undefined);
@@ -894,14 +953,14 @@ test('工坊写备份时区分乐观缓存和磁盘，拒写不改主书，列�
     const primary='约会大作战·主书',before=structuredClone(books[primary]);
     books[BACKUP_BOOK_NAME]=[{name:'已存旧备份',content:'不能误删'}];
     const disk=structuredClone(books);
-    mockWin.SillyTavern={getContext:()=>({
+    Object.assign(mockWin.SillyTavern.getContext(),{
       getRequestHeaders:()=>({}),loadWorldInfo:async name=>({entries:books[name]}),
       async saveWorldInfo(name,data){
         if(name===BACKUP_BOOK_NAME&&fault==='silent')return;
         if(name===BACKUP_BOOK_NAME&&fault==='network')throw Error('模拟断网');
         disk[name]=structuredClone(data.entries);
       }
-    })};
+    });
     mockWin.fetch=async(path,opts)=>{
       assert.equal(path,'/api/worldinfo/get');
       const {name}=JSON.parse(opts.body);
@@ -973,10 +1032,10 @@ test('酒馆缓存显示空书但磁盘已有备份时只读提示，保存读�
   const existing=[{uid:6,content:'备份信息',name:'备份',enabled:false}];
   let writes=0;
   books[BACKUP_BOOK_NAME]=[];
-  mockWin.SillyTavern={getContext:()=>({
+  Object.assign(mockWin.SillyTavern.getContext(),{
     getRequestHeaders:()=>({}),loadWorldInfo:async name=>({entries:books[name]}),
     async saveWorldInfo(){writes++}
-  })};
+  });
   mockWin.fetch=async()=>({ok:true,json:async()=>({entries:existing.map(e=>Object.fromEntries(Object.entries(e).reverse()))})});
   await assert.rejects(host.ensureWorldbook(BACKUP_BOOK_NAME,{create:true}),/刷新酒馆/);
   assert.equal(writes,0);
@@ -1090,6 +1149,7 @@ test('工坊同步只落媒体路径，重载派生配置即可拼接完整 CG �
   assert.ok(Object.isFrozen(config));
   assert.equal(BUILTIN_CGS[0].url,origins.cdn+'panel/cg/one.webp');
   assert.equal(BUILTIN_AVATARS[0].relFile,'dialogue/squares/sample.webp');
+  assert.equal(BUILTIN_AVATARS[0].artPath,'/art/dialogue/squares/sample.webp');
   source('src/media/origins.json', JSON.stringify({...origins,cdn:'https://next.invalid/media/'}));
   assert.throws(()=>run('--check'),/media-origins\.js/);
   run();
@@ -1221,4 +1281,66 @@ test('旧版图包仅有浏览器缓存时仍能导出原图，不补写副本',
   const result=await collectMedia({win},[{kind:'cg',data:{image:hash}}]);
   assert.equal(result.images[hash],bytes.toString('base64'));
   assert.equal(writes.length,0);
+});
+
+test('P22 发布台提取本局开局以第 1 楼为准，保留暂停项，词条变动后需重选，清空不会复活',async()=>{
+  const {host,mockWin} = createMockHostEnvironment();
+  const lore = {uid:1100000001,slot:1,title:'雨棚',keys:['桥边'],constant:false,content:'一把伞',enabled:false};
+  const draft = {gender:'女',world:'none',extraLore:[{...lore,content:'旧稿'}],ignoredSpinoffs:['detective']};
+  const receipt = {openingDraft:draft,extraLore:[lore]};
+  mockWin.SillyTavern = {getContext:()=>({chat:[{}, {is_user:true,extra:{dal_opening:receipt}}]})};
+  const pick = async()=>{
+    const {bookName,items} = await extractFromCard(host);
+    return {bookName,ids:[items.find(r=>r.name==='本局开局').id]};
+  };
+  const chosen = await pick();
+  const data = (await extractFromCard(host,chosen)).parts[0].data;
+  assert.deepEqual(data.draft.extraLore,[lore]);
+  assert.equal(data.draft.ignoredSpinoffs,undefined);
+  receipt.extraLore=[];
+  await assert.rejects(extractFromCard(host,chosen),/变动/);
+  assert.deepEqual((await extractFromCard(host,await pick())).parts[0].data.draft.extraLore,[]);
+  assert.equal(draft.extraLore[0].content,'旧稿');
+});
+
+test('P22 收尾 入口只嵌入音轨表，网页地点表仍可用', async () => {
+  const { content } = buildEntryScriptObject();
+  assert.ok(content.includes('GAL_AUDIO_SLOTS'));
+  assert.equal(content.includes('GAL_LOCATIONS'),false);
+  const {GAL_AUDIO_SLOTS,GAL_LOCATIONS} = await import('../shared/gal-catalog.js');
+  assert.equal(GAL_AUDIO_SLOTS, (await import('../shared/gal-audio-slots.js')).GAL_AUDIO_SLOTS);
+  assert.ok(GAL_LOCATIONS.some(row => row.id === 'raizen-2-4'));
+});
+
+test('普通开局以同一份 30 槽清单管理手存和工坊模板，置顶档独立，旧备份可接续', async () => {
+  const {upsertSaveSlot,loadSavesStore,deleteSaveSlot,checkSaveCapacity} = await import('../entry/src/saves.js');
+  const {host,mockWin,books} = createMockHostEnvironment();
+  const before = structuredClone(books);
+  const draft = {gender:'女',world:'none',extraLore:[{title:'雨棚',content:'一把伞'}]};
+  const slots = Array.from({length:29},(_,i)=>({id:'old-'+i,name:'旧 '+i,draft}));
+  mockWin.localStorage.setItem('dal-saves-backup:v1',JSON.stringify({last:null,slots}));
+  assert.doesNotThrow(()=>checkSaveCapacity(host,'pack',['最后一份']));
+  await upsertSaveSlot(host,{workId:'pack',name:'最后一份',draft});
+  await upsertSaveSlot(host,{isLast:true,draft});
+  const store = loadSavesStore(host);
+  assert.equal(store.slots.length,30);
+  assert.deepEqual(store.last.draft,draft);
+  assert.deepEqual(store.slots.find(row=>row.id==='old-28').draft,draft);
+  assert.throws(()=>checkSaveCapacity(host,'another',['放不下']),/30/);
+  await deleteSaveSlot(host,'old-28');
+  assert.equal(loadSavesStore(host).slots.length,29);
+  assert.deepEqual(JSON.parse(mockWin.localStorage.getItem('dal-saves-backup:v1')),loadSavesStore(host));
+  assert.deepEqual(books,before);
+});
+
+test('公开交接模板不附带未知插件的私有对象和数组，保留开局选项和词条', async () => {
+  const {preparePublishDraft} = await import('../entry/src/extract.js');
+  const {host} = createMockHostEnvironment();
+  const draft = {gender:'女',world:'none',freeBackgrounds:{detective:'all'},extraLore:[{title:'渡口',content:'灯'}],
+    plugin:{notes:['本机备忘']},table:['本机条目']};
+  const {save} = await preparePublishDraft(host,{type:'save',save:{name:'渡口',draft}});
+  assert.deepEqual(save.draft.freeBackgrounds,draft.freeBackgrounds);
+  assert.equal(save.draft.extraLore[0].title,'渡口');
+  assert.doesNotMatch(JSON.stringify(save),/本机备忘|本机条目/);
+  assert.deepEqual(draft.table,['本机条目']);
 });

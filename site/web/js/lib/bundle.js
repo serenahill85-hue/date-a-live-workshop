@@ -1,12 +1,9 @@
 // 正式作品下载和本地安装导出共用相同文件格式。
+import { downloadBlob } from './download.js';
 export function downloadBundle(bundle) {
   const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
   const title = String(bundle.work.title || '我的作品').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
-  a.download = `约战工坊-${title}-v${Number(bundle.work.version) || 1}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  downloadBlob(blob,`约战工坊-${title}-v${Number(bundle.work.version) || 1}.json`);
 }
 
 // 整包下载不重写元数据。只勾选部分部件时，不附带其余图包及音频。

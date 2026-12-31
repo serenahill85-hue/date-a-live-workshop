@@ -16,6 +16,7 @@ import {
 } from './card-catalog.js';
 import { analyzeCode } from './codeflags.js';
 import { sharePreset } from './phone-preset-share.js';
+import { normalizeLore } from './session-lore.js';
 
 export const KINDS = ['spirit', 'save', 'avatar', 'cg', 'entry', 'regex', 'script',
   'standee', 'scene', 'audio', 'phone_preset', 'sticker', 'theme', 'story_pack'];
@@ -273,9 +274,23 @@ export function sanitizeDraftForPublish(rawDraft) {
   if (!isObj(rawDraft)) throw new PartError('存档草稿格式不对');
   const d = JSON.parse(JSON.stringify(rawDraft));
   delete d._savedAt;
+  delete d.ignoredSpinoffs;
   d.schemaVersion = 8;
+  d.extraLore = normalizeLore(d.extraLore);
+  // Save parts travel as data, without a separate script consent step.
+  for (const key of ['playerSupplement','worldSupplement']) {
+    if (typeof d[key] !== 'string' || !d[key].trim()) delete d[key];
+    else noTemplateMacro(d[key], '本局补充');
+  }
+  for (const row of d.extraLore) {
+    for (const value of [row.title, ...row.keys, row.content]) noTemplateMacro(value, '开局词条');
+  }
   // Only the selected scene belongs in a shared start. Do not carry the
   // editor's alternate identities, local Persona or discarded writing.
+  // 普通开局只有这四类资料用到对象或数组，编辑缓存和插件附加数据留在本机。
+  for (const [key, value] of Object.entries(d)) {
+    if (value && typeof value === 'object' && !['playerSpirit','customSpirits','freeBackgrounds','extraLore'].includes(key)) delete d[key];
+  }
   delete d.npcEditor;
   delete d.existingPlayer;
   if (d.playerKind && d.playerKind !== 'custom') delete d.playerSpirit;
@@ -289,7 +304,7 @@ export function sanitizeDraftForPublish(rawDraft) {
   }
   if (!d.customDate) delete d.presetDate;
   if (!d.customHistory) delete d.historyText;
-  if (d.anchor === false) delete d.routeStart;
+  if (d.anchor === false) { delete d.routeStart; delete d.routeEvent; }
   const named = d.nameOverride && d.nameOverride !== '{{user}}';
   if (d.playerKind !== 'canon' && !['shido-self', 'shiori-self'].includes(d.identity)) {
     d.nameOverride = named ? d.nameOverride : '';
@@ -412,8 +427,8 @@ export function normalizeCg(raw, idx = 0) {
 }
 
 // --- 5. 世界书条目（entry） ---
-const LOGIC = ['and_any', 'not_all', 'not_any', 'and_all'];
-const POSITION = [
+export const LOGIC = ['and_any', 'not_all', 'not_any', 'and_all'];
+export const POSITION = [
   'before_character_definition',
   'after_character_definition',
   'before_author_note',
@@ -423,7 +438,7 @@ const POSITION = [
   'after_example_messages',
   'outlet',
 ];
-const ROLE = ['system', 'user', 'assistant'];
+export const ROLE = ['system', 'user', 'assistant'];
 
 export const ENTRY_EXTRA_DEFAULTS = {
   addMemo: true,
@@ -545,6 +560,17 @@ export function normalizeRegex(r) {
 }
 
 // --- 7. 酒馆助手脚本（script） ---
+// randomUUID is unavailable on many LAN / WebView origins. getRandomValues
+// works there as well. Keep valid author IDs, including non-UUID script IDs.
+export function scriptId(value) {
+  const id=typeof value==='string' && oneLine(value,100);
+  if (id && id!=='null')return id;
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  return Array.from(bytes,(b,i)=>([4,6,8,10].includes(i)?'-':'')+b.toString(16).padStart(2,'0')).join('');
+}
+
 export function normalizeScript(s) {
   if (!isObj(s)) throw new PartError('脚本格式不对');
   const button = isObj(s.button) ? s.button : {};
@@ -554,7 +580,7 @@ export function normalizeScript(s) {
     type: 'script',
     enabled: s.enabled !== false,
     name: oneLine(s.name, LIMITS.name) || '未命名脚本',
-    id: typeof s.id === 'string' && s.id.trim() ? oneLine(s.id, 100) : null,
+    id: scriptId(s.id),
     content: text(s.content, LIMITS.scriptContent, '脚本内容'),
     info: text(s.info, 50_000, '脚本说明'),
     button: {
@@ -623,6 +649,8 @@ export function normalizeAudio(raw) {
   const kind = raw.kind === 'se' ? 'se' : 'bgm';
   const name = oneLine(raw.name || raw.id, 80) || (kind === 'se' ? '剧情音效' : '剧场配乐');
   const id = assetId(raw.id || name, kind);
+  const usage = oneLine(raw.usage, 120);
+  const track = { id, name, kind, ...(usage && { usage }) };
   if (String(raw.url ?? '').trim()) {
     let url;
     try { url = new URL(String(raw.url).trim()); } catch {}
@@ -630,12 +658,12 @@ export function normalizeAudio(raw) {
         [...url.searchParams.keys()].some(k => /^(?:api[-_]?key|access[-_]?token|token|key|password|authorization)$/i.test(k))) {
       throw new PartError('音频外链须为不带账号、密钥或令牌的 HTTPS 直链');
     }
-    return { id, name, kind, url: url.href };
+    return { ...track, url: url.href };
   }
   const hash = String(raw.hash || '').toLowerCase();
   const ext = String(raw.ext || '').replace(/^\./, '').toLowerCase();
   if (!HASH64.test(hash) || !['ogg', 'opus', 'mp3'].includes(ext)) throw new PartError('请上传 OGG、Opus 或 MP3，或填写 HTTPS 音频直链');
-  return { id, name, kind, hash, ext };
+  return { ...track, hash, ext };
 }
 
 export function normalizePhonePreset(raw) {

@@ -48,6 +48,30 @@ export function getSeats(host) {
   return inCurrentChat(host, rows=>rows.map(summary));
 }
 
+async function confirmSeat(host, ctx, message, label) {
+  const doc=host.win.document, note=doc.createElement('p');
+  note.textContent=message;
+  if (ctx.callGenericPopup && ctx.POPUP_TYPE?.CONFIRM != null) {
+    const answer=await ctx.callGenericPopup(note,ctx.POPUP_TYPE.CONFIRM,'',{okButton:label,cancelButton:'取消'});
+    return answer===(ctx.POPUP_RESULT?.AFFIRMATIVE ?? 1);
+  }
+  const dialog=doc.createElement('dialog');
+  dialog.className='popup';
+  dialog.append(note);
+  for (const [text,choice] of [['取消',''],[label,'yes']]) {
+    const button=doc.createElement('button');
+    button.className='menu_button';button.textContent=text;
+    button.onclick=()=>dialog.close(choice);
+    dialog.append(button);
+  }
+  doc.body.append(dialog);
+  try {
+    dialog.showModal();
+    await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+    return dialog.returnValue==='yes';
+  } finally {dialog.remove();}
+}
+
 export function changeSeat(host, slot, libId) {
   return inCurrentChat(host, async (rows, {phone,projection,guard,start}) => {
     const row = rows.find(s=>s.slot === Number(slot));
@@ -87,7 +111,7 @@ export function changeSeat(host, slot, libId) {
       message = '从第 ' + row.slot + ' 席移出「' + active.name + '」。保留角色库和聊天记录，' +
         (active.existing ? '恢复加入前的联系方式。' : '一并移除本楼新建的角色变量。');
     }
-    if (!host.win.confirm(message)) return {cancelled:true};
+    if (!await confirmSeat(host,start,message,joining?'加入本局':'移出本局')) return {cancelled:true};
     guard();
     edit.prepare(edit.data);
     // The panel preflights and commits both records in the same chat write.

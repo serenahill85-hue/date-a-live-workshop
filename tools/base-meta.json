@@ -1,6 +1,6 @@
 {
-  "baseVersion": "2.0.6",
-  "worldName": "约会大作战P-v2.0.6-Gal",
+  "baseVersion": "2.1.0",
+  "worldName": "约会大作战P-v2.1.0-Gal",
   "openingRegexId": "ec7aca68-1cf0-4c4e-ba2d-51431c4e0869",
   "coreScriptIds": [
     "dal-mvu-loader-v1",
@@ -11,6 +11,6 @@
   "protectedOpeningCount": 5,
   "replaceOnlyCount": 106,
   "builtInAvatarsCount": 127,
-  "builtInCgsCount": 255,
+  "builtInCgsCount": 319,
   "extractedWebpCount": 231
 }

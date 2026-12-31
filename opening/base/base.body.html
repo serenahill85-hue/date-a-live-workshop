@@ -2,9 +2,10 @@
 <div class="dal-stars-2" aria-hidden="true"></div>
 <div class="dal-app" id="dalApp" data-page="p1">
 
-  <!-- 进度文字：P2-P7 -->
+  <button class="dal-return-cover" id="btnReturnCover" type="button" aria-label="返回封面" title="返回封面，保留建档草稿（Esc）">×</button>
+  <aside id="dalCompanion" aria-hidden="true" hidden><div class="dal-ripple"></div></aside>
   <nav class="dal-track" aria-label="建档进度与 AI 设置">
-    <button class="dal-track-step" type="button" data-star="p2">情景</button>
+    <button class="dal-track-step" type="button" data-star="p2">精灵</button>
     <button class="dal-track-step" type="button" data-star="p3">性别</button>
     <button class="dal-track-step" type="button" data-star="p4">世界</button>
     <button class="dal-track-step" type="button" data-star="p5">身份</button>
@@ -12,7 +13,10 @@
     <button class="dal-track-step" type="button" data-star="p7">确认</button>
     <span class="dal-ai-settings-slot" id="dalAiSettingsSlot">
       <button class="dal-ai-settings-trigger" id="btnAiSettings" type="button" aria-label="AI 设置" title="AI 设置" aria-haspopup="dialog" aria-controls="dalAiSettings" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9.7 3.5h4.6l.6 2.6 1.1.7 2.5-.8 2.3 4-1.9 1.8v1.3l1.9 1.8-2.3 4-2.5-.8-1.1.7-.6 2.6H9.7l-.6-2.6-1.1-.7-2.5.8-2.3-4 1.9-1.8v-1.3L3.2 10l2.3-4 2.5.8 1.1-.7z"/><circle cx="12" cy="12.5" r="3"/></svg>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" aria-hidden="true" focusable="false">
+          <path d="M1.5 5h2m3 0h8M1.5 11h8m3 0h2"/>
+          <circle cx="5" cy="5" r="1.5"/><circle cx="11" cy="11" r="1.5"/>
+        </svg>
       </button>
     </span>
     <span class="dal-track-bar" aria-hidden="true"><i id="dalTrackFill"></i></span>
@@ -33,165 +37,149 @@
         <button class="dal-btn" id="btnStart" type="button">自定义开局</button>
         <button class="dal-btn" id="btnClassic" type="button" title="五河士道 · 4月10日初遇十香">经典开局</button>
       </div>
+      <nav class="dal-title-subactions" aria-label="开场工具">
+        <button type="button" id="btnOpenSaves" aria-haspopup="dialog" aria-controls="dalWsSavesDialog">开局模板</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" id="btnOpenWorkshop">创意工坊<span id="wsCoverBadge" hidden></span></button>
+        <span aria-hidden="true">·</span>
+        <button type="button" id="btnOpenMore" aria-haspopup="dialog" aria-controls="dalCoverMore">更多</button>
+      </nav>
       <p class="dal-draft-notice" id="draftNotice" role="status" aria-live="polite"></p>
     </div>
   </section>
 
-  <!-- ============ P2 情景引入 ============ -->
-  <section class="dal-page" id="page-p2" data-p2-view="welcome">
-    <div class="dal-prologue">
-      <div class="dal-ripple dal-prologue-ripple" aria-hidden="true"><i></i><i></i><i></i></div>
-      <p>当空间的震颤撕裂日常，被称为「精灵」的少女降临人间。</p>
-      <p>人们畏惧她们，将她们视为灾厄。</p>
-      <p>但拯救她们的方法，不是战斗——是约会，是让她们心动。</p>
-      <!-- 窄屏序章的可见出口；宽屏由左侧导航承担。 -->
-      <button type="button" class="dal-prologue-continue" data-p2-continue>继续</button>
-    </div>
-
-    <!-- PC P2 导航：只管理当前视图，不写入游戏草稿。 -->
-    <nav class="dal-p2-menu" id="dalP2Menu" aria-label="P2 导航">
-      <div class="dal-p2-menu-head" aria-hidden="true">
-        <span class="head-cn">序章导览</span>
+  <!-- P2 选人和导览都保留在当前步骤，预览不代表选定。 -->
+  <section class="dal-page" id="page-p2" data-p2-view="characters">
+    <button type="button" id="btnWorldGuide" aria-haspopup="dialog" aria-controls="dalP2Guide">世界导览</button>
+    <dialog class="dal-editor" id="dalP2Guide" aria-labelledby="worldGuideTitle">
+      <header class="dal-editor-head"><h2 id="worldGuideTitle">世界导览</h2>
+        <button class="dal-p2-menu-item" type="button" data-p2-menu="characters">返回星盘</button>
+      </header>
+      <nav class="dal-p2-menu" id="dalP2Menu" aria-label="世界导览">
+        <button type="button" class="dal-p2-menu-item" data-p2-menu="welcome">序章导语</button>
+        <button type="button" class="dal-p2-menu-item" data-p2-menu="protagonist">原作主角</button>
+        <button type="button" class="dal-p2-menu-item" data-p2-menu="world">世界与阵营</button>
+      </nav>
+      <div class="dal-prologue" hidden>
+        <div class="dal-ripple dal-prologue-ripple" aria-hidden="true"><i></i><i></i><i></i></div>
+        <p>当空间的震颤撕裂日常，被称为「精灵」的少女降临人间。</p>
+        <p>人们畏惧她们，将她们视为灾厄。</p>
+        <p>但拯救她们的方法，不是战斗——是约会，是让她们心动。</p>
+        <button type="button" class="dal-prologue-continue" data-p2-continue>选择精灵</button>
       </div>
-      <button class="dal-p2-menu-item" type="button" data-p2-menu="characters" aria-expanded="false">
-        <span class="menu-idx" aria-hidden="true">Ⅰ</span>
-        <span class="menu-cn">角色</span>
-      </button>
-      <button class="dal-p2-menu-item" type="button" data-p2-menu="protagonist" aria-expanded="false">
-        <span class="menu-idx" aria-hidden="true">Ⅱ</span>
-        <span class="menu-cn">主角</span>
-      </button>
-      <button class="dal-p2-menu-item" type="button" data-p2-menu="world" aria-expanded="false">
-        <span class="menu-idx" aria-hidden="true">Ⅲ</span>
-        <span class="menu-cn">世界与故事</span>
-      </button>
-    </nav>
-
-    <!-- 精灵二级栏是独立布局列；隐藏时退出布局，不再为导语/主角/世界保留空槽。 -->
-    <div class="dal-p2-submenu" id="dalP2CharacterSubmenu" hidden aria-label="精灵二级菜单">
-      <button type="button" class="submenu-all">精灵一览</button>
-      <div class="submenu-list" id="dalP2SpiritMenu"></div>
-    </div>
-
-    <section class="dal-p2-workspace" id="dalP2Workspace" hidden aria-live="polite">
-      <section class="dal-p2-panel" data-p2-panel="protagonist" hidden>
-        <div class="dal-protagonist-showcase" id="dalProtagonistShowcase" data-protagonist-key="shido" style="--character-color:#6478a8">
-          <div class="dal-protagonist-copy">
-            <div class="dal-protagonist-identity"><div class="dal-protagonist-kicker" id="dalProtagonistKicker">原作主角</div>
-            <h3 id="dalProtagonistName">五河士道</h3></div>
-            <div class="dal-protagonist-tags" id="dalProtagonistTags"></div>
-            <p id="dalProtagonistDescription">来禅高中的少年。与精灵相遇后，他以约会与接吻封印灵力，让被视为灾厄的少女也能留在日常里。</p>
-            <p class="character-note" id="dalProtagonistNote">由他承担封印职责时，故事将沿着少年与精灵相遇的轨迹展开。</p>
-          </div>
-          <div class="dal-protagonist-visual" id="dalProtagonistVisual" aria-label="主角介绍">
-            <div class="dal-protagonist-stripset" role="tablist" aria-label="浏览主角介绍">
-              <div class="protagonist-stage-decor" aria-hidden="true">
-                <span class="protagonist-stage-sigil" id="dalProtagonistSigil">ITSUKA SHIDO</span>
-                <span class="protagonist-stage-monogram" id="dalProtagonistMonogram">士道</span>
-              </div>
-              <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shido">
-                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
-                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
-                <span class="strip-label"><span class="strip-name">五河士道</span></span>
-              </button>
-              <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="true" data-protagonist-key="player">
-                <span class="strip-film" aria-hidden="true"></span>
-                <span class="strip-portrait" aria-hidden="true"><span class="strip-sigil"><svg class="dal-player-mark" viewBox="0 0 300 360" xmlns="http://www.w3.org/2000/svg" focusable="false"><path d="M86 104C86 67 116 42 153 42C193 42 220 66 220 100C220 131 200 148 175 163C157 174 151 186 151 210" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><circle cx="151" cy="253" r="5.6" fill="currentColor"/></svg></span></span>
-                <span class="strip-label"><span class="strip-name">玩家</span></span>
-              </button>
-              <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shiori">
-                <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
-                <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
-                <span class="strip-label"><span class="strip-name">五河士织</span></span>
-              </button>
+      <section class="dal-p2-workspace" id="dalP2Workspace" hidden aria-live="polite">
+        <section class="dal-p2-panel" data-p2-panel="protagonist" hidden>
+          <div class="dal-protagonist-showcase" id="dalProtagonistShowcase" data-protagonist-key="shido" style="--character-color:#6478a8">
+            <div class="dal-protagonist-copy">
+              <div class="dal-protagonist-identity"><div class="dal-protagonist-kicker" id="dalProtagonistKicker">原作主角</div>
+              <h3 id="dalProtagonistName">五河士道</h3></div>
+              <div class="dal-protagonist-tags" id="dalProtagonistTags"></div>
+              <p id="dalProtagonistDescription">来禅高中的少年。与精灵相遇后，他以约会与接吻封印灵力，让被视为灾厄的少女也能留在日常里。</p>
+              <p class="character-note" id="dalProtagonistNote">由他承担封印职责时，故事将沿着少年与精灵相遇的轨迹展开。</p>
             </div>
-          </div>
-        </div>
-      </section>
-      <section class="dal-p2-panel" data-p2-panel="world" hidden>
-        <div class="dal-world-layout">
-          <div class="dal-world-decor" aria-hidden="true">
-            <span class="world-stage-sigil">TENGUU CITY</span>
-          </div>
-          <header class="dal-world-head">
-            <h2 class="dal-world-title">天宫市 · 精灵现界</h2>
-          </header>
-          <div class="dal-world-intro">
-            <p>舞台是屡遭空间震侵袭、却又一次次重归日常的天宫市。每当警报响起，自邻界现身的精灵都会将这座城市推向漩涡中心——是武力驱逐、强行夺取，还是向她们伸出手？</p>
-          </div>
-          <div class="dal-world-grid" aria-label="世界中的主要阵营">
-            <article class="dal-world-item" data-faction="ratatoskr" style="--faction-c:#9d8041">
-              <div class="faction-heading"><h3>拉塔托斯克</h3><span class="faction-stance">对话共存</span></div>
-              <span class="faction-code">RATATOSKR</span>
-              <p>观测精灵、分析空间震，并为「约会」提供支援。目标不是消灭，而是让她们能够留下来。</p>
-            </article>
-            <article class="dal-world-item" data-faction="ast" style="--faction-c:#647f9d">
-              <div class="faction-heading"><h3>AST</h3><span class="faction-stance">武力驱逐</span></div>
-              <span class="faction-code">ANTI-SPIRIT TEAM</span>
-              <p>陆上自卫队的对精灵部队。身着显现装置迎击现界的精灵，信奉只有武力驱逐才能守住城市。</p>
-            </article>
-            <article class="dal-world-item" data-faction="dem" style="--faction-c:#74353d">
-              <div class="faction-heading"><h3>DEM</h3><span class="faction-stance">捕获掠夺</span></div>
-              <span class="faction-code">DEUS EX MACHINA</span>
-              <p>垄断显现装置技术的跨国企业。执着于捕获精灵、榨取灵力，将少女视作可支配的兵器。</p>
-            </article>
-          </div>
-          <div class="dal-story-path">
-            <div class="dal-story-steps" aria-label="故事路径">
-              <div class="dal-story-step">
-                <div class="step-head"><strong>相遇</strong></div>
-                <span>在空间震的余波里，第一次看见她。</span>
-              </div>
-              <div class="dal-story-step">
-                <div class="step-head"><strong>约会</strong></div>
-                <span>走近她的日常，在相处中打开心扉。</span>
-              </div>
-              <div class="dal-story-step">
-                <div class="step-head"><strong>封印 / 共存</strong></div>
-                <span>封印灵力，或以你们选择的方式共同生活。</span>
+            <div class="dal-protagonist-visual" id="dalProtagonistVisual" aria-label="主角介绍">
+              <div class="dal-protagonist-stripset" role="tablist" aria-label="浏览主角介绍">
+                <div class="protagonist-stage-decor" aria-hidden="true">
+                  <span class="protagonist-stage-sigil" id="dalProtagonistSigil">ITSUKA SHIDO</span>
+                  <span class="protagonist-stage-monogram" id="dalProtagonistMonogram">士道</span>
+                </div>
+                <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shido">
+                  <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
+                  <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shido.png" alt="" aria-hidden="true" width="724" height="2172" loading="eager" decoding="async"></span>
+                  <span class="strip-label"><span class="strip-name">五河士道</span></span>
+                </button>
+                <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="true" data-protagonist-key="player">
+                  <span class="strip-film" aria-hidden="true"></span>
+                  <span class="strip-portrait" aria-hidden="true"><span class="strip-sigil"><svg class="dal-player-mark" viewBox="0 0 300 360" xmlns="http://www.w3.org/2000/svg" focusable="false"><path d="M86 104C86 67 116 42 153 42C193 42 220 66 220 100C220 131 200 148 175 163C157 174 151 186 151 210" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><circle cx="151" cy="253" r="5.6" fill="currentColor"/></svg></span></span>
+                  <span class="strip-label"><span class="strip-name">玩家</span></span>
+                </button>
+                <button class="dal-protagonist-strip" type="button" role="tab" aria-selected="false" data-protagonist-key="shiori">
+                  <span class="strip-film" aria-hidden="true"><img class="strip-figure-ghost" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
+                  <span class="strip-portrait" aria-hidden="true"><img class="strip-figure" data-dal-src="opening/protagonists/shiori.png" alt="" aria-hidden="true" width="941" height="1672" loading="eager" decoding="async"></span>
+                  <span class="strip-label"><span class="strip-name">五河士织</span></span>
+                </button>
               </div>
             </div>
           </div>
-        </div>
+        </section>
+        <section class="dal-p2-panel" data-p2-panel="world" hidden>
+          <div class="dal-world-layout">
+            <header class="dal-world-head">
+              <h2 class="dal-world-title">天宫市 · 精灵现界</h2>
+            </header>
+            <div class="dal-world-intro">
+              <p>舞台是屡遭空间震侵袭、却又一次次重归日常的天宫市。每当警报响起，自邻界现身的精灵都会将这座城市推向漩涡中心——是武力驱逐、强行夺取，还是向她们伸出手？</p>
+            </div>
+            <div class="dal-world-grid" aria-label="世界中的主要阵营">
+              <article class="dal-world-item" data-faction="ratatoskr" style="--faction-c:#9d8041">
+                <div class="faction-heading"><h3>拉塔托斯克</h3><span class="faction-stance">对话共存</span></div>
+                <span class="faction-code">RATATOSKR</span>
+                <p>观测精灵、分析空间震，并为「约会」提供支援。目标不是消灭，而是让她们能够留下来。</p>
+              </article>
+              <article class="dal-world-item" data-faction="ast" style="--faction-c:#647f9d">
+                <div class="faction-heading"><h3>AST</h3><span class="faction-stance">武力驱逐</span></div>
+                <span class="faction-code">ANTI-SPIRIT TEAM</span>
+                <p>陆上自卫队的对精灵部队。身着显现装置迎击现界的精灵，信奉只有武力驱逐才能守住城市。</p>
+              </article>
+              <article class="dal-world-item" data-faction="dem" style="--faction-c:#74353d">
+                <div class="faction-heading"><h3>DEM</h3><span class="faction-stance">捕获掠夺</span></div>
+                <span class="faction-code">DEUS EX MACHINA</span>
+                <p>垄断显现装置技术的跨国企业。执着于捕获精灵、榨取灵力，将少女视作可支配的兵器。</p>
+              </article>
+            </div>
+            <div class="dal-story-path">
+              <div class="dal-story-steps" aria-label="故事路径">
+                <div class="dal-story-step">
+                  <div class="step-head"><strong>相遇</strong></div>
+                  <span>在空间震的余波里，第一次看见她。</span>
+                </div>
+                <div class="dal-story-step">
+                  <div class="step-head"><strong>约会</strong></div>
+                  <span>走近她的日常，在相处中打开心扉。</span>
+                </div>
+                <div class="dal-story-step">
+                  <div class="step-head"><strong>封印 / 共存</strong></div>
+                  <span>封印灵力，或以你们选择的方式共同生活。</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
-    </section>
-    <!-- 桌面预览在独立右列；先查看预览，再从档案入口进入详情。窄屏使用 page-p2 下的顶栏小卡。 -->
-    <div class="dal-p2-hover-preview" id="dalP2HoverPreview" hidden aria-hidden="true">
-      <div class="dal-p2-preview-art" id="dalP2PreviewArt"><div class="preview-sigil" id="dalP2PreviewSigil"></div></div>
-      <div class="dal-p2-preview-copy">
-        <div class="preview-index" id="dalP2PreviewIndex"></div>
-        <h2 id="dalP2PreviewName"></h2>
-        <p id="dalP2PreviewNote"></p>
-        <span class="dal-p2-preview-hint" id="dalP2PreviewHint" aria-live="polite">进入<span class="dal-p2-preview-hint-key">档案页</span>，可选择她为<span class="dal-p2-preview-hint-key">初始精灵</span></span>
+    </dialog>
+
+    <div id="dalPicker" class="dal-picker">
+      <h2 class="dal-picker-title">选择初始精灵</h2>
+      <div class="dal-tree" id="dalTree" role="group" aria-label="精灵体系·生命之树"></div>
+      <aside id="dalP2HoverPreview" class="dal-spirit-preview" aria-label="角色预览">
+        <div class="dal-p2-frame" aria-hidden="true">
+          <div id="dalP2PreviewArt" class="dal-p2-preview-art"><span class="dal-portrait-watermark"></span></div>
+        </div>
+        <div class="dal-p2-preview-copy">
+          <div class="dal-p2-preview-head">
+            <div class="preview-index"><span id="dalP2PreviewPoint"></span><span id="dalP2PreviewIndex"></span></div>
+            <h2 id="dalP2PreviewName" aria-live="polite"></h2>
+          </div>
+          <div class="dal-p2-meta"><span id="dalP2PreviewDress"></span><span id="dalP2PreviewAngel" hidden></span></div>
+          <p id="dalP2PreviewNote"></p>
+          <button id="btnReadPreview" type="button" aria-controls="dalP2PreviewNote" aria-expanded="false" hidden>展开</button>
+          <p id="dalP2PreviewHint" role="status" hidden></p>
+        </div>
         <div class="dal-p2-preview-actions">
-          <button class="dal-p2-preview-open" id="dalP2PreviewOpen" type="button">查看精灵档案</button>
+          <button class="dal-btn" id="btnChoosePreview" type="button">选她为初始精灵</button>
+          <button type="button" class="dal-text-action" id="btnClearPreview" hidden>取消选择</button>
+          <button type="button" class="dal-text-action" id="btnPlayPreview">直接扮演她</button>
+          <button type="button" class="dal-text-action" id="dalP2PreviewOpen">详细档案</button>
         </div>
-      </div>
+      </aside>
     </div>
-    <!-- 窄屏精灵展示卡：只在精灵页显示，主角与世界页复用 workspace；PC 端隐藏。 -->
-    <div class="dal-p2-mobile-preview" id="dalP2MobilePreview" hidden aria-hidden="true">
-      <div class="pv-gem" id="dalP2MobileArt" aria-hidden="true">
-        <span class="pv-diamond"><span class="pv-in"></span></span>
-      </div>
-      <div class="pv-text">
-        <h2 id="dalP2MobileName"></h2>
-        <div class="preview-index" id="dalP2MobileIndex"></div>
-        <p id="dalP2MobileNote"></p>
-        <p id="p2DraftError" class="dal-field-error" role="alert" hidden></p>
-        <span class="dal-p2-preview-hint" id="dalP2MobileHint" aria-live="polite">未选择初始精灵</span>
-      </div>
-      <div class="dal-p2-preview-actions">
-        <button class="dal-p2-preview-open" id="dalP2MobileOpen" type="button" aria-label="查看精灵档案">档案 <span aria-hidden="true">›</span></button>
-      </div>
-    </div>
-    <div class="dal-tree" id="dalTree" aria-label="精灵体系·生命之树"></div>
     <div class="dal-p2-foot">
-      <button class="dal-btn" id="btnToP3">开始建档</button>
-      <button class="dal-btn ghost dal-p2-browse-next" id="btnP2BrowseNext" type="button">查看主角</button>
+      <p id="p2DraftError" class="dal-field-error" role="alert" hidden></p>
+      <span class="dal-tree-legend">①—⑩ 正篇十灵 · ⓪ 崇宫澪（始源） · 八舞共居第八质点</span>
+      <button class="dal-text-action" id="btnToP3" type="button">不指定初始精灵，下一步 →</button>
     </div>
     <section class="dal-spirit-detail" id="dalSpiritDetail" hidden aria-labelledby="spiritDetailName">
-      <button class="dal-detail-back" id="btnSpiritBack" type="button">返回精灵一览</button>
-      <div class="dal-detail-kicker">Spirit / Character dossier</div>
+      <button class="dal-detail-back" id="btnSpiritBack" type="button">返回选人</button>
       <div class="dal-detail-grid">
         <div class="dal-detail-art" id="spiritDetailArt" aria-hidden="true">
           <div class="sigil" id="spiritDetailSigil"></div>
@@ -202,9 +190,10 @@
           <p class="detail-note" id="spiritDetailNote"></p>
           <div class="dal-detail-tags" id="spiritDetailTags"></div>
           <div class="dal-detail-actions">
-            <button class="dal-btn major" id="btnDetailToP3" type="button">选择她为初始精灵</button>
-            <button class="dal-detail-cancel" id="btnDetailClearSpirit" type="button" hidden>取消选择，使用通用开场</button>
-            <button class="dal-text-action" id="btnPlaySpirit" type="button">扮演这位精灵</button>
+            <button class="dal-btn major" id="btnDetailToP3" type="button">选她为初始精灵</button>
+            <button class="dal-detail-cancel" id="btnDetailClearSpirit" type="button" hidden>取消选择，用通用开场</button>
+            <button class="dal-text-action" id="btnPlaySpirit" type="button">直接扮演她</button>
+            <button class="dal-text-action" id="btnEditOriginal" type="button" hidden>编辑原创档案</button>
             <p class="dal-hint" id="detailSelectionNotice" role="status"></p>
           </div>
         </div>
@@ -212,45 +201,49 @@
     </section>
   </section>
 
-  <!-- ============ P3 性别（头像式） ============ -->
+  <!-- ============ P3 化身 ============ -->
   <section class="dal-page" id="page-p3">
-    <header class="dal-pagehead">
-      <div class="no">建档 · 其一</div>
-      <h2>你将以谁的模样，踏入<em>这个世界</em></h2>
-      <p class="lead">选择你的化身——少年，或少女。</p>
-    </header>
+    <div class="dal-step-scroll">
+      <header class="dal-pagehead">
+        <div class="no">建档 · 其一</div>
+        <h2>你将以谁的模样，踏入<em>这个世界</em></h2>
+        <p class="lead">选择你的化身——少年，或少女。</p>
+      </header>
 
-    <div class="dal-alert" id="alert-p3" role="alert" aria-live="polite"></div>
+      <div class="dal-alert" id="alert-p3" role="alert" aria-live="polite"></div>
 
-    <div class="dal-avatar-cards" role="radiogroup" aria-label="性别">
-      <label class="dal-avatar-card" style="--cardc:#647f9d; --cardsoft:rgba(100,127,157,.13)">
-        <input type="radio" name="gender" value="男">
-        <div class="fig" aria-hidden="true">
-          <svg viewBox="0 0 100 110" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <path d="M31 36 Q31 15 50 15 Q69 15 69 36"/>
-            <circle cx="50" cy="38" r="16"/>
-            <path d="M42 44 Q50 50 58 44"/>
-            <path d="M24 100 C 30 72 70 72 76 100"/>
-            <path d="M50 60 L50 74"/>
+      <div class="dal-avatar-cards" role="radiogroup" aria-label="性别">
+        <label class="dal-avatar-card" style="--cardc:#426c96; --cardsoft:rgba(66,108,150,.1)">
+          <input type="radio" name="gender" value="男">
+          <svg class="dal-folio-mark" viewBox="0 0 96 72" aria-hidden="true" fill="none" stroke="currentColor">
+            <circle cx="48" cy="36" r="29"/>
+            <circle cx="48" cy="36" r="25" stroke-dasharray="1 5.545"/>
+            <path d="M48 13 53 31 71 36 53 41 48 59 43 41 25 36 43 31Z" stroke-width="1.5"/>
+            <g stroke="#a38954">
+              <ellipse cx="48" cy="36" rx="44" ry="13" transform="rotate(-24 48 36)"/>
+              <path d="m48 30 6 6-6 6-6-6Z" fill="#a38954"/>
+              <circle cx="77" cy="14" r="2.4" fill="#f8f7f3"/>
+            </g>
           </svg>
-        </div>
-        <div class="ttl">少年</div>
-        <div class="desc">以少年的身份，走进这场命运的约会。</div>
-      </label>
-      <label class="dal-avatar-card" style="--cardc:#b26f92; --cardsoft:rgba(178,111,146,.13)">
-        <input type="radio" name="gender" value="女">
-        <div class="fig" aria-hidden="true">
-          <svg viewBox="0 0 100 110" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <path d="M30 34 Q33 13 50 13 Q67 13 70 34 L73 62 Q60 52 50 54 Q40 52 27 62 Z"/>
-            <circle cx="50" cy="37" r="15"/>
-            <path d="M43 43 Q50 48 57 43"/>
-            <path d="M26 100 C 31 74 69 74 74 100"/>
-            <path d="M50 58 L50 72"/>
+          <div class="ttl">少年</div>
+          <div class="desc">以少年的身份，走进这场命运的约会。</div>
+        </label>
+        <label class="dal-avatar-card" style="--cardc:#a34152; --cardsoft:rgba(163,65,82,.1)">
+          <input type="radio" name="gender" value="女">
+          <svg class="dal-folio-mark" viewBox="0 0 96 72" aria-hidden="true" fill="none" stroke="currentColor">
+            <circle cx="48" cy="36" r="29"/>
+            <circle cx="48" cy="36" r="25" stroke-dasharray="1 5.545"/>
+            <path d="M48 14Q50 34 70 36Q50 38 48 58Q46 38 26 36Q46 34 48 14Z" stroke-width="1.5"/>
+            <g stroke="#a38954">
+              <ellipse cx="48" cy="36" rx="44" ry="13" transform="rotate(24 48 36)"/>
+              <path d="m48 30 6 6-6 6-6-6Z" fill="#a38954"/>
+              <circle cx="19" cy="14" r="2.4" fill="#f8f7f3"/>
+            </g>
           </svg>
-        </div>
-        <div class="ttl">少女</div>
-        <div class="desc">以少女的身份，赴这场星辰的邀约。</div>
-      </label>
+          <div class="ttl">少女</div>
+          <div class="desc">以少女的身份，赴这场星辰的邀约。</div>
+        </label>
+      </div>
     </div>
 
     <div class="dal-nav">
@@ -259,62 +252,40 @@
     </div>
   </section>
 
-  <!-- ============ P4 原主角（头像式） ============ -->
+  <!-- ============ P4 原主角 ============ -->
   <section class="dal-page" id="page-p4">
-    <header class="dal-pagehead">
-      <div class="no">建档 · 其二</div>
-      <h2>这个世界的原主角，是<em>谁</em></h2>
-      <p class="lead">决定五河士道或五河士织是否存于这个世界。</p>
-    </header>
+    <div class="dal-step-scroll">
+      <header class="dal-pagehead">
+        <div class="no">建档 · 其二</div>
+        <h2>这个世界的原主角，是<em>谁</em></h2>
+        <p class="lead">选择士道、士织，或让故事从你开始。</p>
+      </header>
 
-    <div class="dal-alert" id="alert-p4" role="alert" aria-live="polite"></div>
+      <div class="dal-alert" id="alert-p4" role="alert" aria-live="polite"></div>
 
-    <div class="dal-avatar-cards" role="radiogroup" aria-label="本世界的原主角">
-      <label class="dal-avatar-card" style="--cardc:#6478a8; --cardsoft:rgba(100,120,168,.13)">
-        <input type="radio" name="world" value="shido-in">
-        <div class="fig" aria-hidden="true">
-          <svg viewBox="0 0 100 110" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <path d="M31 36 Q31 15 50 15 Q69 15 69 36"/>
-            <circle cx="50" cy="38" r="16"/>
-            <path d="M42 44 Q50 50 58 44"/>
-            <path d="M24 100 C 30 72 70 72 76 100"/>
-            <path d="M50 60 L50 74"/>
-            <path d="M74 22 L82 14 M82 22 L74 14"/>
-          </svg>
-        </div>
-        <div class="ttl">五河士道</div>
-        <div class="desc">五河家的长男、来禅高中的少年存于此世。你可以亲自成为他，也可以作为同伴走入他的日常。</div>
-      </label>
-      <label class="dal-avatar-card" style="--cardc:#b26f92; --cardsoft:rgba(178,111,146,.13)">
-        <input type="radio" name="world" value="shiori-in">
-        <div class="fig" aria-hidden="true">
-          <svg viewBox="0 0 100 110" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <path d="M30 34 Q33 13 50 13 Q67 13 70 34 L73 62 Q60 52 50 54 Q40 52 27 62 Z"/>
-            <circle cx="50" cy="37" r="15"/>
-            <path d="M43 43 Q50 48 57 43"/>
-            <path d="M26 100 C 31 74 69 74 74 100"/>
-            <path d="M50 58 L50 72"/>
-            <circle cx="68" cy="22" r="3.6"/>
-          </svg>
-        </div>
-        <div class="ttl">五河士织</div>
-        <div class="desc">五河家的长女、来禅高中的少女存于此世。你可以亲自以她的身份启程，也可以与她并肩面对降临的精灵。</div>
-      </label>
-      <label class="dal-avatar-card" style="--cardc:#777481; --cardsoft:rgba(119,116,129,.12)">
-        <input type="radio" name="world" value="none">
-        <div class="fig" aria-hidden="true">
-          <svg viewBox="0 0 100 110" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-            <circle cx="50" cy="46" r="27" stroke-dasharray="4 7"/>
-            <path d="M50 30 L53.2 42.8 L66 46 L53.2 49.2 L50 62 L46.8 49.2 L34 46 L46.8 42.8 Z"/>
-            <path d="M26 100 C 33 80 67 80 74 100"/>
-          </svg>
-        </div>
-        <div class="ttl">不存在</div>
-        <div class="desc">这个世界没有那个「注定拯救精灵的人」。那么，命运会选择谁？</div>
-      </label>
-    </div>
-    <div class="dal-hint" style="text-align:center; margin-top:14px">
-      选择「不存在」时，若以人类身份开局，将由你承接封印之责；若以精灵身份开局，则不会自动获得封印能力。
+      <div class="dal-avatar-cards" role="radiogroup" aria-label="本世界的原主角" aria-describedby="sealingNote">
+        <label class="dal-avatar-card" style="--cardc:#6478a8; --cardsoft:rgba(100,120,168,.13)">
+          <input type="radio" name="world" value="shido-in">
+          <span class="dal-world-face" data-world-avatar="preset:sq_shido_winter" aria-hidden="true">士</span>
+          <div class="ttl">五河士道</div>
+          <div class="desc">五河家的长男，来禅高中学生。你可以扮演他，或与他同行。</div>
+        </label>
+        <label class="dal-avatar-card" style="--cardc:#b26f92; --cardsoft:rgba(178,111,146,.13)">
+          <input type="radio" name="world" value="shiori-in">
+          <span class="dal-world-face" data-world-avatar="preset:sq_shiori_school" aria-hidden="true">织</span>
+          <div class="ttl">五河士织</div>
+          <div class="desc">五河家的长女，来禅高中学生。你可以扮演她，或与她并肩作战。</div>
+        </label>
+        <label class="dal-avatar-card" style="--cardc:#777481; --cardsoft:rgba(119,116,129,.12)">
+          <input type="radio" name="world" value="none">
+          <span class="dal-world-face is-empty" aria-hidden="true">✧</span>
+          <div class="ttl">不存在</div>
+          <div class="desc">这个世界没有那个「注定拯救精灵的人」。那么，命运会选择谁？</div>
+        </label>
+      </div>
+      <p class="dal-hint" id="sealingNote">
+        若原主角不存在，人类开局将由你承接封印之责。精灵开局不会自动获得封印能力。
+      </p>
     </div>
 
     <div class="dal-nav">
@@ -325,117 +296,117 @@
 
   <!-- ============ P5 姓名与身份 ============ -->
   <section class="dal-page" id="page-p5" data-identity-view="main">
-    <header class="dal-pagehead">
-      <div class="no">建档 · 其三</div>
-      <h2 id="identityTitle" tabindex="-1">你的名字，与你的<em>身份</em></h2>
-      <h2 id="identityPartTitle" tabindex="-1" hidden></h2>
-      <p class="lead">选择你在天宫市的身份。</p>
-      <button class="dal-btn ghost" type="button" id="btnFillProfile" hidden>填入上局人设</button>
-    </header>
+    <div class="dal-step-scroll">
+      <header class="dal-pagehead">
+        <div class="no">建档 · 其三</div>
+        <h2 id="identityTitle" tabindex="-1">你的名字，与你的<em>身份</em></h2>
+        <h2 id="identityPartTitle" tabindex="-1" hidden></h2>
+        <p class="lead" id="identityLead">先选身份，再定下名字与头像。</p>
+        <button class="dal-btn ghost" type="button" id="btnFillProfile" hidden>填入上局人设</button>
+      </header>
 
-    <div class="dal-alert" id="alert-p5" role="alert" aria-live="polite"></div>
+      <div class="dal-alert" id="alert-p5" role="alert" aria-live="polite"></div>
 
-    <div class="dal-kind-tabs" role="group" aria-label="身份方向">
-      <button type="button" data-player-kind="existing" aria-pressed="true">现有身份</button>
-      <button type="button" data-player-kind="custom" aria-pressed="false">自创精灵</button>
-      <button type="button" data-player-kind="canon" aria-pressed="false">扮演精灵</button>
-    </div>
-    <div class="dal-conflict" id="playerConflict" hidden role="status"></div>
-
-    <div class="dal-field dal-name-avatar-row">
-      <div class="dal-name-col">
-        <label class="lab" for="inpName">本局玩家名</label>
-        <input class="dal-input" id="inpName" type="text" aria-describedby="nameFeedback">
-        <div class="dal-feedback" id="nameFeedback" aria-live="polite"></div>
+      <div class="dal-kind-tabs" role="group" aria-label="身份方向">
+        <button type="button" data-player-kind="existing" aria-pressed="true">现有身份</button>
+        <button type="button" data-player-kind="custom" aria-pressed="false">自创精灵</button>
+        <button type="button" data-player-kind="canon" aria-pressed="false">扮演精灵</button>
       </div>
-      <div class="dal-avatar-pick-box" id="playerAvatarBox">
-        <span class="dal-avatar-thumb" id="playerAvatarPreview" aria-hidden="true"></span>
-        <button class="dal-btn ghost dal-avatar-pick-btn" id="btnPickPlayerAvatar" type="button">开局头像</button>
-      </div>
-    </div>
+      <div class="dal-conflict" id="playerConflict" hidden role="status"></div>
 
-    <div class="dal-field" id="existingIdentityPanel">
-      <span class="dal-grouphead" id="identityHead">可选身份（随世界与性别开放）</span>
-      <div class="dal-cards" role="radiogroup" aria-labelledby="identityHead" id="identityCards">
-        <label class="dal-card" data-id="shido-self"><input type="radio" name="identity" value="shido-self">
-          <div class="ttl">五河士道</div>
-          <div class="desc">原作的主角。这一次，由你来书写他的故事。</div>
-        </label>
-        <label class="dal-card" data-id="shiori-self"><input type="radio" name="identity" value="shiori-self">
-          <div class="ttl">五河士织</div>
-          <div class="desc">这个世界的主角。以五河士织之名，亲自踏上与精灵约会的旅途。</div>
-        </label>
-        <label class="dal-card" data-id="classmate"><input type="radio" name="identity" value="classmate">
-          <div class="ttl"><span class="nm">同班同学</span></div>
-          <div class="desc">同在来禅高中二年四班，每天抬头不见低头见。</div>
-        </label>
-        <label class="dal-card" data-id="osananajimi"><input type="radio" name="identity" value="osananajimi">
-          <div class="ttl"><span class="nm">青梅竹马</span></div>
-          <div class="desc">与那人自幼相识。熟悉的羁绊，陌生的命运。</div>
-        </label>
-        <label class="dal-card" data-id="substitute"><input type="radio" name="identity" value="substitute">
-          <div class="ttl">承接封印之人</div>
-          <div class="desc">在没有原主角的世界里，被拉塔托斯克寄予厚望、独自承担起封印精灵之责的人。</div>
-        </label>
-        <label class="dal-card" data-id="masato"><input type="radio" name="identity" value="masato">
-          <div class="ttl">崇宫真士转生</div>
-          <div class="desc">今生的样貌，真士的灵魂。与「始源」的命运再度交织。</div>
-        </label>
-        <label class="dal-card wide" data-id="free"><input type="radio" name="identity" value="free">
-          <div class="ttl">自由创建</div>
-          <div class="desc">从身份到身世，全部由你书写。</div>
-        </label>
+      <div class="dal-field" id="existingIdentityPanel">
+        <div class="dal-cards" role="radiogroup" aria-label="可选身份" id="identityCards">
+          <label class="dal-card" data-id="shido-self"><input type="radio" name="identity" value="shido-self">
+            <div class="ttl">五河士道</div>
+            <div class="desc">原作的主角。这一次，由你来书写他的故事。</div>
+          </label>
+          <label class="dal-card" data-id="shiori-self"><input type="radio" name="identity" value="shiori-self">
+            <div class="ttl">五河士织</div>
+            <div class="desc">这个世界的主角。以五河士织之名，亲自踏上与精灵约会的旅途。</div>
+          </label>
+          <label class="dal-card" data-id="classmate"><input type="radio" name="identity" value="classmate">
+            <div class="ttl"><span class="nm">同班同学</span></div>
+            <div class="desc">同在来禅高中二年四班，每天抬头不见低头见。</div>
+          </label>
+          <label class="dal-card" data-id="osananajimi"><input type="radio" name="identity" value="osananajimi">
+            <div class="ttl"><span class="nm">青梅竹马</span></div>
+            <div class="desc">与那人自幼相识。熟悉的羁绊，陌生的命运。</div>
+          </label>
+          <label class="dal-card" data-id="substitute"><input type="radio" name="identity" value="substitute">
+            <div class="ttl">承接封印之人</div>
+            <div class="desc">在没有原主角的世界里，被拉塔托斯克寄予厚望、独自承担起封印精灵之责的人。</div>
+          </label>
+          <label class="dal-card" data-id="masato"><input type="radio" name="identity" value="masato">
+            <div class="ttl">崇宫真士转生</div>
+            <div class="desc">今生的样貌，真士的灵魂。与「始源」的命运再度交织。</div>
+          </label>
+          <label class="dal-card wide" data-id="free"><input type="radio" name="identity" value="free">
+            <div class="ttl">自由创建</div>
+            <div class="desc">从身份到身世，全部由你书写。</div>
+          </label>
+        </div>
       </div>
-    </div>
 
-    <div class="dal-field" id="freeBgField" hidden>
-      <label class="lab" for="inpBg">身世背景</label>
-      <textarea class="dal-textarea" id="inpBg"
-        placeholder="例：来禅高中转学生，幼年经历过空间震，因此对「精灵」有着复杂的执念……"></textarea>
-      <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistBackground" type="button">AI 辅助身世</button><p class="dal-hint">按已选身份构思，先预览再采用；已有身世不会自动替换。</p></div>
-    </div>
-
-    <div id="customPlayerPanel" hidden>
-      <p class="dal-hint">你将作为这位精灵行动。所填能力、背景与限制会带入本局设定；精灵身份不具备封印他人的能力。</p>
-      <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistPlayer" type="button">AI 辅助填写</button><p class="dal-hint">写下想法，先看建议，再决定采用哪些内容。</p></div>
-      <div class="dal-profile-grid" id="playerSpiritFields"></div>
-    </div>
-    <div id="canonPlayerPanel" hidden>
-      <div class="dal-cards dal-canon-choices" id="canonPlayerChoices" role="radiogroup" aria-label="扮演哪位精灵"></div>
-      <p class="dal-profile-readout" id="canonPlayerProfile"></p>
-    </div>
-
-    <div class="dal-field" id="coexistAgencyPanel" hidden>
-      <span class="dal-grouphead" id="protagRoleHead">原主角本局戏份与主导权</span>
-      <div class="dal-cards" role="radiogroup" aria-labelledby="protagRoleHead" id="protagRoleCards">
-        <label class="dal-card" data-protag-role="background"><input type="radio" name="protagRole" value="background">
-          <div class="ttl">主视角归我 · 退居日常</div>
-          <div class="desc">你为唯一破局与羁绊主导；未获你主动邀请，原主角不闯入战斗、邂逅或约会现场抢戏说教。</div>
-        </label>
-        <label class="dal-card" data-protag-role="co-star"><input type="radio" name="protagRole" value="co-star">
-          <div class="ttl">双主角并肩 · 玩家优先</div>
-          <div class="desc">原主角会主动搭话、照顾家人和同伴，也有自己的主意和约定。你的感情和去向由你决定。</div>
-        </label>
-        <label class="dal-card" data-protag-role="target"><input type="radio" name="protagRole" value="target">
-          <div class="ttl">核心互动 / 攻略对象</div>
-          <div class="desc">原主角与你保持高频交集与真挚情感回应，适合反向攻略原主角或深度演绎对手戏。</div>
-        </label>
+      <div class="dal-field" id="freeBgField" hidden>
+        <label class="lab" for="inpBg">身世背景</label>
+        <textarea class="dal-textarea" id="inpBg"
+          placeholder="例：我转学到来禅高中，小时候遇过空间震。"></textarea>
+        <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistBackground" type="button">AI 辅助身世</button><p class="dal-hint">确认后才替换。</p></div>
       </div>
-      <div class="dal-switch dal-familiar-switch" id="playerSealerRow" hidden>
-        <input type="checkbox" id="swPlayerSealer">
-        <label for="swPlayerSealer" id="lblPlayerSealer">开场时只有我能封印精灵（原主角身世不变，没有封印体质）</label>
-      </div>
-      <div class="dal-switch dal-familiar-switch" id="protagFocusRow" hidden>
-        <input type="checkbox" id="swProtagFocus">
-        <label for="swProtagFocus" id="lblProtagFocus">将原主角设为本局初始相遇与攻略焦点（支持献吻共生或不封印的对等相恋）</label>
-      </div>
-    </div>
 
-    <div class="dal-field" id="knowledgeField">
-      <label class="lab" for="inpKnowledge">开场时，你已经知道些什么？（选填）</label>
-      <textarea class="dal-textarea" id="inpKnowledge" aria-describedby="knowledgeHint"
-        placeholder="例如：我见过一次空间震，听过「精灵」这个名字。"></textarea>
-      <p class="dal-hint" id="knowledgeHint">也可以留到游玩时再交代。</p>
+      <div id="customPlayerPanel" hidden>
+        <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistPlayer" type="button">AI 辅助填写</button><p class="dal-hint">精灵不能封印他人。</p></div>
+        <div class="dal-profile-grid" id="playerSpiritFields"></div>
+      </div>
+      <div id="canonPlayerPanel" hidden>
+        <div class="dal-cards dal-canon-choices" id="canonPlayerChoices" role="radiogroup" aria-label="扮演哪位精灵"></div>
+        <p class="dal-profile-readout" id="canonPlayerProfile"></p>
+      </div>
+
+      <div class="dal-field" id="coexistAgencyPanel" hidden>
+        <span class="dal-grouphead" id="protagRoleHead">原主角戏份</span>
+        <div class="dal-cards" role="radiogroup" aria-labelledby="protagRoleHead" id="protagRoleCards">
+          <label class="dal-card" data-protag-role="background"><input type="radio" name="protagRole" value="background">
+            <div class="ttl">由我主导</div>
+            <div class="desc">原主角只在受邀时参与战斗或约会。</div>
+          </label>
+          <label class="dal-card" data-protag-role="co-star"><input type="radio" name="protagRole" value="co-star">
+            <div class="ttl">双主角并肩</div>
+            <div class="desc">各有主张，你的感情与去向由你决定。</div>
+          </label>
+          <label class="dal-card" data-protag-role="target"><input type="radio" name="protagRole" value="target">
+            <div class="ttl">攻略原主角</div>
+            <div class="desc">更多相遇与感情戏。</div>
+          </label>
+        </div>
+        <div class="dal-switch dal-familiar-switch" id="playerSealerRow" hidden>
+          <input type="checkbox" id="swPlayerSealer">
+          <label for="swPlayerSealer" id="lblPlayerSealer">开场只有我能封印精灵</label>
+        </div>
+        <div class="dal-switch dal-familiar-switch" id="protagFocusRow" hidden>
+          <input type="checkbox" id="swProtagFocus">
+          <label for="swProtagFocus" id="lblProtagFocus">先遇见原主角</label>
+        </div>
+      </div>
+
+      <section class="dal-paper-group" id="signatureGroup" aria-labelledby="signatureTitle">
+        <h3 id="signatureTitle">角色署名与开场知情</h3>
+        <div class="dal-field dal-name-avatar-row">
+          <div class="dal-name-col">
+            <label class="lab" for="inpName">本局姓名</label>
+            <input class="dal-input" id="inpName" type="text" aria-describedby="nameFeedback">
+            <div class="dal-feedback" id="nameFeedback" aria-live="polite"></div>
+          </div>
+          <div class="dal-avatar-pick-box" id="playerAvatarBox">
+            <span class="dal-avatar-thumb" id="playerAvatarPreview" aria-hidden="true"></span>
+            <button class="dal-btn ghost dal-avatar-pick-btn" id="btnPickPlayerAvatar" type="button" aria-label="更换开局头像">更换头像</button>
+          </div>
+        </div>
+        <div class="dal-field" id="knowledgeField">
+          <label class="lab" for="inpKnowledge">开场时你知道什么？（选填）</label>
+          <textarea class="dal-textarea" id="inpKnowledge" placeholder="例：我目睹过空间震，听说过精灵。"></textarea>
+        </div>
+      </section>
     </div>
 
     <div class="dal-nav">
@@ -446,152 +417,174 @@
 
   <!-- ============ P6 开场方式 ============ -->
   <section class="dal-page" id="page-p6">
-    <header class="dal-pagehead">
-      <div class="no">建档 · 其四</div>
-      <h2 id="openingModeTitle" tabindex="-1">本局模式与<em>起点</em></h2>
-      <h2 id="openingTitle" tabindex="-1" hidden><span id="openingTitleBase">选择</span><em id="openingTitleEm">开场方式</em></h2>
-    </header>
+    <div class="dal-step-scroll">
+      <header class="dal-pagehead">
+        <div class="no" id="openingStep">建档 · 其四</div>
+        <h2 id="openingModeTitle" tabindex="-1">模式与<em>起点</em></h2>
+        <h2 id="openingTitle" tabindex="-1" hidden><em>第一幕</em>开场</h2>
+        <p class="lead" id="openingLead"></p>
+      </header>
 
-    <div class="dal-alert" id="alert-p6" role="alert" aria-live="polite"></div>
+      <div class="dal-alert" id="alert-p6" role="alert" aria-live="polite"></div>
 
-    <div class="dal-story-setup" id="openingSetup">
-      <fieldset class="dal-story-group" id="openingStoryMode">
-        <legend class="dal-grouphead">本局模式</legend>
-        <div class="dal-cards dal-story-options">
-          <label class="dal-card"><input type="radio" name="storyMode" value="route" aria-controls="routeStartField" checked>
-            <strong class="ttl">剧情模式</strong><span class="desc">从选定章节开始，按原作篇章与幕次推进。</span>
-          </label>
-          <label class="dal-card"><input type="radio" name="storyMode" value="free" aria-controls="freeOriginField">
-            <strong class="ttl">自由攻略</strong><span class="desc">按角色关系与日常发展，自由决定下一幕。</span>
-          </label>
+      <div class="dal-story-setup" id="openingSetup">
+        <fieldset class="dal-story-group" id="openingStoryMode" aria-label="本局模式">
+          <div class="dal-cards dal-story-options">
+            <label class="dal-card"><input type="radio" name="storyMode" value="route" aria-controls="routeStartField" checked>
+              <strong class="ttl">剧情模式</strong><span class="desc">从章节或事件切入</span>
+            </label>
+            <label class="dal-card"><input type="radio" name="storyMode" value="free" aria-controls="freeOriginField">
+              <strong class="ttl">自由攻略</strong><span class="desc">从日常和关系写起</span>
+            </label>
+          </div>
+        </fieldset>
+        <div class="dal-field dal-route-start-field" id="routeStartField">
+          <select class="dal-input" id="selRouteStart" aria-label="起始作品与章节" aria-describedby="routeStartNotice" hidden></select>
+          <div class="dal-route-options" id="routeOptions">
+            <button type="button" class="dal-text-action" id="routeAuto" aria-pressed="true" aria-describedby="routeStartNotice">自动匹配首章</button>
+            <div class="dal-switch">
+              <input type="checkbox" id="allRouteStarts" aria-controls="routeChapters">
+              <label for="allRouteStarts" title="含前史、支线和后续案件标题">显示全部章节</label>
+            </div>
+          </div>
+          <div id="routeWorks" role="group" aria-label="作品"></div>
+          <p class="dal-field-error" id="routeStartNotice" aria-live="polite" hidden></p>
+          <div class="dal-route-browser">
+            <button type="button" id="routeChapterToggle" aria-controls="routeChapters" aria-expanded="false">
+              <span>起始章节</span><strong id="routeChapterLabel"></strong>
+            </button>
+            <div id="routeChapters" role="group" aria-label="起始章节"></div>
+            <article class="dal-route-preview">
+              <img class="dal-opening-panorama" data-dal-src="opening/spacequake-panorama.webp" width="2172" height="724" loading="lazy" decoding="async" alt="">
+              <h3 id="routeChapterTitle"></h3>
+              <details id="routeEvents">
+                <summary id="routeEventToggle"><span>起始事件</span><strong id="routeEventLabel">从章首开始</strong></summary>
+                <div id="routeActList" role="group" aria-label="选一幕"></div>
+              </details>
+              <div id="routePoints" role="group" aria-label="从本幕的哪个事件开始" hidden></div>
+              <div class="dal-route-time" id="routeTimeLine">原作起点 · <span id="routeTime"></span></div>
+              <p id="routePremise" aria-live="polite"></p>
+            </article>
+          </div>
         </div>
-      </fieldset>
-      <div class="dal-field dal-route-start-field" id="routeStartField">
-        <label class="lab" for="selRouteStart">起始作品与章节</label>
-        <select class="dal-input" id="selRouteStart" aria-describedby="routeStartNotice"></select>
-        <p class="dal-field-error" id="routeStartNotice" aria-live="polite" hidden></p>
+        <fieldset class="dal-story-group" id="freeOriginField" hidden>
+          <legend class="dal-grouphead">起点</legend>
+          <div class="dal-cards dal-story-options" id="freeOriginChoices"></div>
+        </fieldset>
+        <section class="dal-paper-group" aria-labelledby="openingRelationsTitle">
+          <h3 id="openingRelationsTitle">开局关系与外传选项</h3>
+          <div class="dal-switch dal-familiar-switch" id="familiarContactRow" hidden>
+            <input type="checkbox" id="swFamiliarContacts">
+            <label for="swFamiliarContacts" id="lblFamiliarContacts">保存开场熟人的联系方式<small>关闭只影响通讯录，仍保留亲友关系。</small></label>
+          </div>
+          <div class="dal-switch">
+            <input type="checkbox" id="customHistory" aria-controls="historyText">
+            <label for="customHistory">自定前史<small>仅保留身份自带的关系。</small></label>
+          </div>
+          <textarea id="historyText" class="dal-textarea" aria-label="本局前史" placeholder="我和十香是邻居。" hidden></textarea>
+          <details class="dal-adv dal-opening-fold" id="spinoffBgField">
+            <summary id="spinoffSummary">外传设定</summary>
+            <div class="dal-spinoff-bg-grid">
+              <div class="dal-field dal-spinoff-bg-item">
+                <label class="lab" for="selSpinoffRedblack">赤黑新章</label>
+                <select class="dal-input" id="selSpinoffRedblack" data-spinoff-bg="redblack"></select>
+              </div>
+              <div class="dal-field dal-spinoff-bg-item">
+                <label class="lab" for="selSpinoffDetective">魔术侦探</label>
+                <select class="dal-input" id="selSpinoffDetective" data-spinoff-bg="detective"></select>
+              </div>
+            </div>
+            <p class="dal-hint" id="spinoffBgHint">开启后常驻外传角色资料，解锁里世界奇遇。</p>
+          </details>
+        </section>
+      </div>
+
+      <div class="dal-kind-tabs" id="openingTabs" role="tablist" aria-label="第一幕开场" hidden>
+        <button type="button" id="choosePresetOpening" role="tab" aria-controls="presetScenePanel">预设开场</button>
+        <button type="button" id="chooseFreeOpening" role="tab" aria-controls="freeOpeningPanel">自由开场</button>
+      </div>
+
+      <div id="presetScenePanel" role="tabpanel" aria-labelledby="choosePresetOpening" hidden>
+        <div class="dal-cards dal-preset-list" role="group" aria-label="选择预设开场白">
+          <button type="button" class="dal-card has-scene-art" data-scene="s1">
+            <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
+            <span class="ttl"></span>
+            <span class="scene-meta"></span>
+            <span class="desc"></span>
+          </button>
+          <button type="button" class="dal-card has-scene-art" data-scene="s2">
+            <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
+            <span class="ttl"></span>
+            <span class="scene-meta"></span>
+            <span class="desc"></span>
+          </button>
+          <button type="button" class="dal-card has-scene-art" data-scene="s3">
+            <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
+            <span class="ttl"></span>
+            <span class="scene-meta"></span>
+            <span class="desc"></span>
+          </button>
+        </div>
+        <p id="sceneSynopsis" aria-live="polite"></p>
         <div class="dal-switch">
-          <input type="checkbox" id="allRouteStarts" aria-controls="selRouteStart">
-          <label for="allRouteStarts">显示全部章节（含前史、支线和后续案件标题）</label>
+          <input type="checkbox" id="customDate" aria-controls="presetDate">
+          <label for="customDate">自定义日期</label>
+          <input class="dal-input" id="presetDate" type="date" min="0001-01-01" max="9999-12-31" aria-label="预设开场日期" hidden>
         </div>
       </div>
-      <fieldset class="dal-story-group" id="freeOriginField" hidden>
-        <legend class="dal-grouphead">自由攻略起点</legend>
-        <div class="dal-cards dal-story-options" id="freeOriginChoices"></div>
-      </fieldset>
-      <div class="dal-switch dal-familiar-switch" id="familiarContactRow" hidden>
-        <input type="checkbox" id="swFamiliarContacts">
-        <label for="swFamiliarContacts" id="lblFamiliarContacts">开局点亮亲友通讯录（首回合即可在小手机发消息）</label>
-      </div>
-      <div class="dal-switch">
-        <input type="checkbox" id="customHistory" aria-controls="historyText">
-        <label for="customHistory">自定义前史（只保留身份自带关系）</label>
-      </div>
-      <textarea id="historyText" class="dal-textarea" aria-label="本局前史" placeholder="例如，和十香是邻居，尚未见过其他精灵。" hidden></textarea>
-      <details class="dal-adv dal-opening-fold" id="spinoffBgField">
-        <summary id="spinoffSummary">外传世界挂载（可选）</summary>
-        <div class="dal-spinoff-bg-grid">
-          <div class="dal-field dal-spinoff-bg-item">
-            <label class="lab" for="selSpinoffRedblack">《赤黑新章》邻界十域</label>
-            <select class="dal-input" id="selSpinoffRedblack" data-spinoff-bg="redblack"></select>
-          </div>
-          <div class="dal-field dal-spinoff-bg-item">
-            <label class="lab" for="selSpinoffDetective">《魔术侦探》工艺品与侦探社</label>
-            <select class="dal-input" id="selSpinoffDetective" data-spinoff-bg="detective"></select>
-          </div>
+
+      <div id="freeOpeningPanel" role="tabpanel" aria-labelledby="chooseFreeOpening" hidden>
+        <div class="dal-kind-tabs" role="group" aria-label="自由开场写法">
+          <button type="button" data-free-mode="outline" aria-pressed="false" aria-controls="openingOutlineField">按大纲生成</button>
+          <button type="button" data-free-mode="body" aria-pressed="false" aria-controls="freeSceneField">自己写正文</button>
         </div>
-        <p class="dal-hint" id="spinoffBgHint">邻界地点与人物平时提及即响应；挂载后额外常驻外传角色速览，并解锁对应里世界奇遇。</p>
-      </details>
-    </div>
-
-    <div id="openingChoices">
-      <img class="dal-opening-panorama" data-dal-src="opening/spacequake-panorama.webp" width="2172" height="724" loading="lazy" decoding="async" alt="天宫市上空，巨大的空间震弧面越过群山和街区">
-      <div class="dal-opening-paths">
-        <button type="button" id="choosePresetOpening" aria-controls="presetScenePanel">
-          <strong>预设开场白</strong><span>从写好的故事中选一篇，直接阅读开场。</span>
-        </button>
-        <button type="button" id="chooseFreeOpening" aria-controls="freeOpeningPanel">
-          <strong>自由开场白</strong><span>写下大纲交给 AI，或亲自写下第一幕。</span>
-        </button>
+        <div class="dal-field" id="openingOutlineField" hidden>
+          <textarea class="dal-textarea" id="openingOutline" aria-label="开场大纲" aria-describedby="outlineCount"
+            placeholder="雨停后，我在车站遇见一个没带伞的女孩。"></textarea>
+          <div class="dal-hint" id="outlineCount">0 字</div>
+        </div>
+        <div class="dal-field" id="freeSceneField" hidden>
+          <textarea class="dal-textarea" id="inpScene" aria-label="自由开场正文" aria-describedby="sceneCount"
+            placeholder="五月的连休结束前夜，我在便利店打着零工。"></textarea>
+          <div class="dal-hint" id="sceneCount">0 字</div>
+        </div>
+        <details class="dal-adv dal-opening-fold" id="freePlaceField">
+          <summary id="freePlaceSummary">开场地点</summary>
+          <div class="dal-place-pills" id="freePlacePills" role="group" aria-label="快速指定开场地点"></div>
+          <div class="dal-place-picker-bar">
+            <select class="dal-input dal-place-select" id="selFreePlaceCatalog" aria-label="从全图据点目录选择开场地点"></select>
+            <input class="dal-input dal-place-custom" id="inpFreePlace" type="text" placeholder="自定地点" aria-label="自定义开场地点">
+          </div>
+        </details>
+        <div class="dal-place-pills dal-spinoff-hint" id="freeSpinoffHint" hidden></div>
       </div>
-    </div>
-
-    <div id="presetScenePanel" hidden>
-      <div class="dal-switch">
-        <input type="checkbox" id="customDate" aria-controls="presetDate">
-        <label for="customDate">自定义日期</label>
-        <input class="dal-input" id="presetDate" type="date" min="0001-01-01" max="9999-12-31" aria-label="预设开场日期" hidden>
+      <div class="dal-method-tools">
+        <div class="dal-assist-entry" id="openingAssistEntry" hidden>
+          <button class="dal-btn ghost" id="btnAssistOpening" type="button" title="AI 试写，可修改后采用">先试写一稿</button>
+          <details id="sceneEncounterNote" hidden>
+            <summary id="sceneEncounterLabel"></summary>
+            <p id="sceneEncounterText"></p>
+          </details>
+        </div>
       </div>
-      <div class="dal-cards dal-preset-list" role="group" aria-label="选择预设开场白">
-        <button type="button" class="dal-card has-scene-art" data-scene="s1">
-          <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
-          <span class="ttl"></span>
-          <span class="scene-meta"></span>
-          <span class="desc"></span>
-        </button>
-        <button type="button" class="dal-card has-scene-art" data-scene="s2">
-          <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
-          <span class="ttl"></span>
-          <span class="scene-meta"></span>
-          <span class="desc"></span>
-        </button>
-        <button type="button" class="dal-card has-scene-art" data-scene="s3">
-          <span class="scene-art" aria-hidden="true"><img alt="" loading="lazy" decoding="async"></span>
-          <span class="ttl"></span>
-          <span class="scene-meta"></span>
-          <span class="desc"></span>
-        </button>
-      </div>
-    </div>
-
-    <div id="freeOpeningPanel" hidden>
-      <div class="dal-kind-tabs" role="group" aria-label="自由开场写法">
-        <button type="button" data-free-mode="outline" aria-pressed="false" aria-controls="openingOutlineField">按大纲生成</button>
-        <button type="button" data-free-mode="body" aria-pressed="false" aria-controls="freeSceneField">自己写正文</button>
-      </div>
-      <div class="dal-field" id="openingOutlineField" hidden>
-        <label class="lab" for="openingOutline">开场大纲</label>
-        <textarea class="dal-textarea" id="openingOutline" aria-describedby="outlineCount"
-          placeholder="雨停后，我在车站遇见一个没带伞的女孩。想从我们等同一班车写起。"></textarea>
-        <div class="dal-hint" id="outlineCount">0 字</div>
-      </div>
-      <div class="dal-field" id="freeSceneField" hidden>
-        <label class="lab" for="inpScene">自由开场正文</label>
-        <textarea class="dal-textarea" id="inpScene" aria-describedby="sceneCount"
-          placeholder="例：五月的连休结束前夜，我在便利店打着零工。收银机旁的小电视正播着空间震的特别报道……"></textarea>
-        <div class="dal-hint" id="sceneCount">0 字</div>
-      </div>
-      <details class="dal-adv dal-opening-fold" id="freePlaceField">
-        <summary id="freePlaceSummary">开场所在地点（可选）</summary>
-        <div class="dal-place-pills" id="freePlacePills" role="group" aria-label="快速指定开场地点"></div>
-        <div class="dal-place-picker-bar">
-          <select class="dal-input dal-place-select" id="selFreePlaceCatalog" aria-label="从全图据点目录选择开场地点"></select>
-          <input class="dal-input dal-place-custom" id="inpFreePlace" type="text" placeholder="或手动输入地点（如：现世·日本·天宫市·精灵公寓）" aria-label="自定义开场地点">
+      <details class="dal-adv" id="advPanel" open>
+        <summary>剧情基调</summary>
+        <div class="dal-field">
+          <div class="dal-cards" role="radiogroup" aria-label="剧情基调">
+            <label class="dal-card"><input type="radio" name="tone" value="原作少年向" checked>
+              <div class="ttl">原作少年向</div></label>
+            <label class="dal-card"><input type="radio" name="tone" value="更轻松">
+              <div class="ttl">更轻松</div></label>
+            <label class="dal-card"><input type="radio" name="tone" value="更严肃">
+              <div class="ttl">更严肃</div></label>
+          </div>
         </div>
       </details>
     </div>
-    <div class="dal-assist-entry" id="openingAssistEntry" hidden><button class="dal-btn ghost" id="btnAssistOpening" type="button">先试写一稿</button><p class="dal-hint">AI 拟写的正文可以改好再采用。</p></div>
-    <p class="dal-encounter-note" id="sceneEncounterNote" role="status" aria-live="polite" hidden></p>
-
-    <details class="dal-adv" id="advPanel">
-      <summary>调整剧情基调</summary>
-      <div class="dal-field">
-        <span class="dal-grouphead">剧情基调</span>
-        <div class="dal-cards" style="grid-template-columns: repeat(auto-fit, minmax(120px,1fr))">
-          <label class="dal-card"><input type="radio" name="tone" value="原作少年向" checked>
-            <div class="ttl" style="font-size:14px">原作少年向</div></label>
-          <label class="dal-card"><input type="radio" name="tone" value="更轻松">
-            <div class="ttl" style="font-size:14px">更轻松</div></label>
-          <label class="dal-card"><input type="radio" name="tone" value="更严肃">
-            <div class="ttl" style="font-size:14px">更严肃</div></label>
-        </div>
-      </div>
-    </details>
 
     <div class="dal-nav">
       <button class="dal-btn ghost" id="backToIdentity" data-goto="p5">返回</button>
       <button class="dal-btn ghost" id="backToOpeningMode" type="button" hidden>返回</button>
-      <button class="dal-btn ghost" id="backToOpeningChoices" type="button" hidden>返回开场方式</button>
       <button class="dal-btn" id="continueOpeningMode" type="button">继续</button>
       <button class="dal-btn" id="openingNext" data-next="p6" hidden>下一步</button>
     </div>
@@ -601,91 +594,117 @@
   <section class="dal-page" id="page-p7">
     <header class="dal-pagehead">
       <div class="no">建档 · 终</div>
-      <h2 id="summaryTitle" tabindex="-1">命运之页</h2>
-      <p class="lead" id="openingSendHint">核对将作为 1 楼玩家消息发送的内容。</p>
+      <h2 id="summaryTitle" tabindex="-1"><em>命运</em>之页</h2>
+      <p class="lead" id="openingSendHint"></p>
+      <button type="button" id="jumpToOpening" class="dal-text-action" aria-controls="sumOpeningBody">预览首幕 ↓</button>
     </header>
 
-    <div class="dal-summary" id="sumCard">
-      <div class="dal-sumrow">
-        <span class="k">主角</span><span class="v" id="sumIdentity"></span>
-        <button class="back" data-edit="p5" aria-label="修改姓名与身份">修改</button>
+    <div class="dal-review-columns">
+      <div class="dal-review-left">
+        <div class="dal-review-settings">
+          <div class="dal-summary" id="sumCard">
+            <div class="dal-sumrow">
+              <span class="k">主角</span><span class="v" id="sumIdentity"></span>
+              <button class="back" data-edit="p5" id="editIdentity" aria-label="修改姓名与身份">修改</button>
+            </div>
+            <div class="dal-sumrow">
+              <span class="k">世界</span><div class="v"><div id="sumWorld"></div><small class="dal-effect" id="sumWorldEffect"></small></div>
+              <button class="back" data-edit="p4" aria-label="修改世界设定">修改</button>
+            </div>
+            <div class="dal-sumrow" id="sumRelationRow" hidden>
+              <span class="k">关系</span><div class="v" id="sumRelation"></div>
+              <button class="back" data-edit="p5" id="editRelation" aria-label="修改与原主角的关系">修改</button>
+            </div>
+            <div class="dal-sumrow spirit-row" id="sumSpiritRow">
+              <span class="k" id="sumSpiritLabel">初始精灵</span><div class="v"><div id="sumSpirit"></div><small class="dal-effect" id="sumSpiritEffect"></small></div>
+              <button class="back" data-edit="p2" aria-label="修改初始精灵">修改</button>
+            </div>
+            <div class="dal-sumrow" id="sumCustomRow" hidden>
+              <span class="k">原创精灵</span><div class="v" id="sumCustom"></div>
+              <button class="back" id="btnEditCustomSummary" type="button" aria-label="修改原创精灵">修改</button>
+            </div>
+            <div class="dal-sumrow">
+              <span class="k">开场</span>
+              <span class="v" id="sumScene"></span>
+              <button class="back" data-edit="p6" aria-label="修改开场场景">修改</button>
+            </div>
+            <div class="dal-sumrow">
+              <span class="k">模式</span>
+              <div class="v"><div id="sumMode"></div><small class="dal-effect" id="sumModeEffect"></small></div>
+              <button class="back" data-edit="p6" id="editOpeningMode" aria-label="修改本局模式与起点">修改</button>
+            </div>
+            <div class="dal-sumrow">
+              <span class="k">基调</span><span class="v" id="sumTone"></span>
+              <button class="back" data-edit="p6" id="editOpeningTone" aria-label="修改故事基调">修改</button>
+            </div>
+          </div>
+          <fieldset class="dal-scene-facts" id="openingSceneFacts" hidden>
+            <legend>开场现场</legend>
+            <details id="openingWhenWhere">
+              <summary><span class="k">现场</span><span class="v" id="openingWhenWhereLabel"></span></summary>
+              <div class="dal-scene-fact-grid">
+                <div>
+                  <label for="openingDate">日期</label>
+                  <input class="dal-input" id="openingDate" type="date" min="0001-01-01" max="9999-12-31" aria-describedby="openingDateHint">
+                  <small id="openingDateHint"></small>
+                  <button class="dal-text-action" id="resetOpeningDate" type="button" aria-label="重新按开场文字填写日期" hidden>恢复自动</button>
+                </div>
+                <div>
+                  <label for="openingTime">时刻</label>
+                  <input class="dal-input" id="openingTime" type="time" step="60" aria-describedby="openingTimeHint">
+                  <small id="openingTimeHint"></small>
+                  <button class="dal-text-action" id="resetOpeningTime" type="button" aria-label="重新按开场文字填写时刻" hidden>恢复自动</button>
+                  <div class="dal-place-pills" id="openingTimeChoices" role="group" aria-label="选择开场时刻" hidden></div>
+                </div>
+                <div class="dal-scene-place">
+                  <label for="openingLocation">当前位置</label>
+                  <input class="dal-input" id="openingLocation" type="text" maxlength="80" list="openingLocationCatalog" aria-describedby="openingLocationHint">
+                  <datalist id="openingLocationCatalog"></datalist>
+                  <small id="openingLocationHint"></small>
+                  <button class="dal-text-action" id="resetOpeningLocation" type="button" aria-label="重新按开场文字填写当前位置" hidden>恢复自动</button>
+                  <div class="dal-place-pills" id="openingLocationChoices" hidden></div>
+                  <div class="dal-place-pills dal-spinoff-hint" id="openingSpinoffHint" hidden></div>
+                </div>
+              </div>
+            </details>
+          </fieldset>
+          <fieldset class="dal-scene-facts" id="openingGalSettings">
+            <legend>本局演出</legend>
+            <div class="dal-scene-fact-grid">
+              <div class="dal-switch">
+                <input type="checkbox" id="openingGalMode" aria-controls="openingGalChoicesRow">
+                <label for="openingGalMode">以 Gal 剧场模式开局</label>
+              </div>
+              <div class="dal-switch" id="openingGalChoicesRow" hidden>
+                <input type="checkbox" id="openingGalChoices" checked>
+                <label for="openingGalChoices">开启舞台行动分支</label>
+              </div>
+            </div>
+            <small>开启沉浸立绘舞台、分镜对白与配乐演出。进入游戏后，也可随时在悬浮球切换。</small>
+            <small id="openingGalHint" role="status" hidden>发送后进入剧场，按 Esc 暂回聊天。</small>
+          </fieldset>
+        </div>
+        <div id="p7TemplateTools"></div>
       </div>
-      <div class="dal-sumrow">
-        <span class="k">世界</span><span class="v" id="sumWorld"></span>
-        <button class="back" data-edit="p4" aria-label="修改世界设定">修改</button>
-      </div>
-      <div class="dal-sumrow spirit-row" id="sumSpiritRow">
-        <span class="k">初始精灵</span><span class="v" id="sumSpirit"></span>
-        <button class="back" data-edit="p2" aria-label="修改初始精灵">修改</button>
-      </div>
-      <div class="dal-sumrow" id="sumCustomRow" hidden>
-        <span class="k">原创精灵</span><span class="v" id="sumCustom"></span>
-        <button class="back" id="btnEditCustomSummary" type="button" aria-label="修改原创精灵">修改</button>
-      </div>
-      <div class="dal-sumrow">
-        <span class="k">开场</span>
-        <span class="v" id="sumScene"></span>
-        <button class="back" data-edit="p6" aria-label="修改开场场景">修改</button>
-      </div>
-      <div class="dal-sumrow">
-        <span class="k">模式</span><span class="v" id="sumMode"></span>
-        <button class="back" data-edit="p6" id="editOpeningMode" aria-label="修改本局模式与起点">修改</button>
-      </div>
-      <div class="dal-sumrow">
-        <span class="k">基调</span><span class="v" id="sumTone"></span>
-        <button class="back" data-edit="p6" id="editOpeningTone" aria-label="修改故事基调">修改</button>
+      <div class="dal-review-preview">
+        <div class="dal-kind-tabs" role="tablist" aria-label="开局预览">
+          <button type="button" id="tabOpening" role="tab" aria-controls="sumOpeningBody">开场白正文</button>
+          <button type="button" id="tabWorldbook" role="tab" aria-controls="sumWorldbookEntries">本局世界书（可编辑）</button>
+          <button type="button" id="tabVariables" role="tab" aria-controls="sumVariables">首楼初始变量</button>
+        </div>
+        <div id="sumOpeningBody" role="tabpanel" tabindex="0" aria-labelledby="tabOpening">
+          <h3 id="sumOpeningLabel">开场白</h3>
+          <p class="dal-opening-message" id="sumOpeningText"></p>
+        </div>
+        <div id="sumWorldbookEntries" role="tabpanel" tabindex="0" aria-labelledby="tabWorldbook" hidden>
+          <p class="dal-hint">点击条目可补充本局设定，或新增仅对本聊天生效的专属词条。</p>
+          <button type="button" id="btnOpeningAddLore" class="dal-text-action">＋ 新增本局词条</button>
+          <div id="sumBookRows"></div>
+        </div>
+        <div id="sumVariables" role="tabpanel" tabindex="0" aria-labelledby="tabVariables" hidden></div>
+        <button class="dal-text-action" type="button" id="btnReviewOpening" hidden>查看与复制</button>
       </div>
     </div>
-    <fieldset class="dal-scene-facts" id="openingSceneFacts" hidden>
-      <legend>开场现场</legend>
-      <div class="dal-scene-fact-grid">
-        <div>
-          <label for="openingDate">日期</label>
-          <input class="dal-input" id="openingDate" type="date" min="0001-01-01" max="9999-12-31" required aria-describedby="openingDateHint">
-          <small id="openingDateHint"></small>
-          <button class="dal-text-action" id="resetOpeningDate" type="button" aria-label="重新按开场文字填写日期" hidden>恢复自动</button>
-        </div>
-        <div>
-          <label for="openingTime">时刻</label>
-          <input class="dal-input" id="openingTime" type="time" step="60" required aria-describedby="openingTimeHint">
-          <small id="openingTimeHint"></small>
-          <button class="dal-text-action" id="resetOpeningTime" type="button" aria-label="重新按开场文字填写时刻" hidden>恢复自动</button>
-          <div class="dal-place-pills" id="openingTimeChoices" role="group" aria-label="选择开场时刻" hidden></div>
-        </div>
-        <div class="dal-scene-place">
-          <label for="openingLocation">当前位置</label>
-          <input class="dal-input" id="openingLocation" type="text" maxlength="80" list="openingLocationCatalog" aria-describedby="openingLocationHint">
-          <datalist id="openingLocationCatalog"></datalist>
-          <small id="openingLocationHint"></small>
-          <button class="dal-text-action" id="resetOpeningLocation" type="button" aria-label="重新按开场文字填写当前位置" hidden>恢复自动</button>
-          <div class="dal-place-pills" id="openingLocationChoices" hidden></div>
-        </div>
-      </div>
-    </fieldset>
-    <fieldset class="dal-scene-facts" id="openingGalSettings">
-      <legend>本局演出</legend>
-      <div class="dal-scene-fact-grid">
-        <div class="dal-switch">
-          <input type="checkbox" id="openingGalMode" aria-controls="openingGalChoicesRow">
-          <label for="openingGalMode">以 Gal 剧场模式开局</label>
-        </div>
-        <div class="dal-switch" id="openingGalChoicesRow" hidden>
-          <input type="checkbox" id="openingGalChoices" checked>
-          <label for="openingGalChoices">开启舞台行动分支</label>
-        </div>
-      </div>
-      <small id="openingGalHint" role="status" hidden>已开启 Gal 剧场，开场发送后将自动进入舞台。点一下补全，再点推进。读完可点选、微调或自由输入。Esc 暂回聊天。</small>
-    </fieldset>
-    <details class="dal-adv" id="sumOpeningBody" open>
-      <summary id="sumOpeningLabel">开场白</summary>
-      <p class="dal-opening-message" id="sumOpeningText"></p>
-    </details>
-    <details class="dal-adv">
-      <summary>本局世界书条目预览</summary>
-      <div id="sumWorldbookEntries"></div>
-    </details>
-
-    <button class="dal-text-action" type="button" id="btnReviewOpening" hidden>查看与复制</button>
     <p class="dal-hint" id="openingSendStatus" role="status"></p>
     <div class="dal-nav">
       <button class="dal-btn ghost" data-goto="p6">返回</button>
@@ -697,20 +716,21 @@
 <section class="dal-posted" id="openingPosted" hidden>
   <div class="dal-posted-card" id="openingPostedBadge">
     <div class="dal-posted-head">
-      <span class="dal-posted-kicker">DATE A LIVE · 本局建档铭牌</span>
+      <span class="dal-posted-kicker">本局建档</span>
       <strong class="dal-posted-title" id="openingPostedTitle" tabindex="-1">本局开场档案</strong>
+      <button class="dal-text-action" id="btnCollapseOpening" type="button">收起</button>
     </div>
     <p class="dal-posted-meta" id="openingPostedMeta" hidden></p>
     <p id="openingPostedStatus" role="status"></p>
     <details class="dal-opening-body" id="openingReview" hidden>
-      <summary>回看开场与本局设定</summary>
-      <p class="dal-hint">这里只读。复制或另存后，可用于新聊天，当前聊天不会改变。</p>
+      <summary>回顾开场与本局设定</summary>
+      <p class="dal-hint">只读，可复制或另存。</p>
       <p class="dal-opening-message" id="openingReviewText"></p>
       <button type="button" class="dal-btn ghost" id="btnCopyPosted">复制开场与设定</button>
-      <button type="button" class="dal-btn ghost" id="btnSavePosted" hidden>另存为新局配置</button>
+      <button type="button" class="dal-btn ghost" id="btnSavePosted" hidden>另存开局模板</button>
       <p class="dal-hint" role="status" id="openingReviewStatus"></p>
     </details>
-    <p class="dal-posted-guide">右下角星盘悬浮球可随时打开<strong>小手机</strong>、<strong>天宫市地图</strong>与<strong>剧情推进</strong>。</p>
+    <p class="dal-posted-guide">点悬浮球打开手机、地图或剧情。</p>
     <div class="dal-posted-actions" id="openingPostedActions">
       <button class="dal-btn ghost" id="btnOpeningResumeStory" type="button" hidden>继续阅读</button>
       <button class="dal-btn ghost" id="btnOpeningReply" type="button" hidden>让 AI 回复</button>
@@ -723,8 +743,8 @@
 </section>
 
 <dialog class="dal-modal" id="commitModal" aria-labelledby="commitPreviewTitle">
-  <h3 id="commitPreviewTitle">1 楼 · 玩家消息</h3>
-  <p id="commitPreviewHint">本地预览，可复制到酒馆。</p>
+  <header class="dal-editor-head"><h2 id="commitPreviewTitle">1 楼 · 玩家消息</h2></header>
+  <p id="commitPreviewHint">可复制到酒馆。</p>
   <p id="commitMessage" class="dal-opening-message"></p>
   <button class="dal-btn ghost" id="btnCopyOpening" type="button">复制开场白</button>
   <button class="dal-btn ghost" id="btnCopyWorldbook" type="button">复制世界书条目</button>
@@ -733,26 +753,29 @@
   <button class="dal-btn" id="btnCloseModal">回到草稿</button>
 </dialog>
 
+<dialog class="dal-editor dal-library" id="dalP2CharacterSubmenu" aria-labelledby="dalLibraryTitle">
+  <header class="dal-editor-head"><h2 id="dalLibraryTitle">从角色库选入</h2><button id="btnLibraryClose" type="button" class="dal-text-action">返回</button></header>
+</dialog>
 <dialog class="dal-editor" id="dalSpiritEditor" aria-labelledby="spiritEditorTitle">
   <header class="dal-editor-head"><h2 id="spiritEditorTitle">原创精灵档案</h2><button class="dal-text-action" id="btnCloseSpiritEditor" type="button">返回</button></header>
-  <p class="dal-hint">由 AI 扮演并加入本局故事；保存档案后，可按需将她设为初始精灵。</p>
-  <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistNpc" type="button">AI 辅助填写</button><p class="dal-hint">可补充空白；已有内容由你逐项决定是否替换。</p></div>
+  <p class="dal-hint">由 AI 扮演，保存后可选为初始精灵。</p>
+  <div class="dal-assist-entry"><button class="dal-btn ghost" id="btnAssistNpc" type="button">AI 辅助填写</button><p class="dal-hint">勾选后才替换。</p></div>
   <div class="dal-editor-list" id="customSpiritList" aria-label="本局原创精灵"></div>
   <div class="dal-npc-avatar-row" id="npcAvatarRow">
     <span class="dal-avatar-thumb" id="npcAvatarPreview" aria-hidden="true"></span>
     <div class="dal-npc-avatar-copy">
-      <strong>角色头像（可选）</strong>
-      <span>设置后自动同步至正文对话、小手机通讯录与天宫市地图。</span>
+      <strong>头像（可选）</strong>
+      <span>对话、通讯录和地图共用。</span>
     </div>
     <button class="dal-btn ghost dal-avatar-pick-btn" id="btnPickNpcAvatar" type="button">选择头像</button>
   </div>
   <div class="dal-profile-grid" id="npcSpiritFields"></div>
   <div class="dal-field">
-    <label class="lab" for="npcAliases">别称／关键词（可选）</label>
-    <input class="dal-input" id="npcAliases" type="text" placeholder="多个词用顿号或逗号隔开">
+    <label class="lab" for="npcAliases">别称或关键词（可选）</label>
+    <input class="dal-input" id="npcAliases" type="text" placeholder="用顿号或逗号隔开">
   </div>
   <div class="dal-field" style="margin-top:16px">
-    <label class="lab" for="npcEncounter">相遇情境（可选，用于开场建议）</label>
+    <label class="lab" for="npcEncounter">相遇情境（选填，供开场参考）</label>
     <select class="dal-input" id="npcEncounter"><option value="">暂不指定</option><option value="s1">空间震中的相遇</option><option value="s2">学校里的日常</option><option value="s3">黄昏时的来访</option></select>
   </div>
   <p class="dal-hint" id="customEditorStatus" role="status" aria-live="polite"></p>
@@ -764,22 +787,28 @@
   </div>
 </dialog>
 <dialog class="dal-editor dal-assist-dialog" id="dalAssist" aria-labelledby="assistTitle">
-  <header class="dal-editor-head"><h2 id="assistTitle">AI 辅助填写</h2><button class="dal-text-action" id="assistClose" type="button">返回表单</button></header>
-  <p class="dal-hint" id="assistDescription">先预览建议，再勾选采用。只修改当前草稿，保存档案和开始游戏仍由你决定。</p>
-  <label class="lab" for="assistIdea" id="assistIdeaLabel">你希望这位精灵是什么样的？</label>
-  <textarea class="dal-textarea" id="assistIdea" maxlength="1200" placeholder="例如：住在旧书店附近，能让纸页短暂化成飞鸟；希望能力偏向侦察，不擅长正面战斗。"></textarea>
-  <p class="dal-hint" id="assistInputHint">最多 1200 字。已有的名字、背景和能力限制也会一起提供给 AI。</p>
-  <div class="dal-assist-entry"><button class="dal-btn" id="assistGenerate" type="button">生成建议</button><button class="dal-text-action" id="assistStop" type="button" hidden>取消生成</button><button class="dal-text-action" id="assistCopy" type="button">复制填写提示词</button></div>
+  <header class="dal-editor-head"><h2 id="assistTitle">AI 辅助填写</h2><button class="dal-text-action" id="assistClose" type="button">返回</button></header>
+  <p class="dal-hint" id="assistDescription">只把勾选项填进草稿。</p>
+  <label class="lab" for="assistIdea" id="assistIdeaLabel">她是什么样的精灵？</label>
+  <textarea class="dal-textarea" id="assistIdea" maxlength="1200" placeholder="她能把书页变成飞鸟，替她探路。"></textarea>
+  <p class="dal-hint" id="assistInputHint">最多 1200 字。AI 会参考姓名、身世和能力限制。</p>
+  <div class="dal-assist-entry"><button class="dal-btn" id="assistGenerate" type="button">生成建议</button><button class="dal-text-action" id="assistStop" type="button" hidden>取消生成</button><button class="dal-text-action" type="button" id="assistSettings">AI 设置</button><button class="dal-text-action" id="assistCopy" type="button">复制提示词</button></div>
   <textarea class="dal-textarea" id="assistPrompt" readonly hidden aria-label="可手动复制的填写提示词"></textarea>
-  <details class="dal-adv"><summary>粘贴其他 AI 给出的建议</summary><label class="dal-field-guide" for="assistRaw">粘贴按提示词生成的 JSON；导入只生成预览。</label><textarea class="dal-textarea" id="assistRaw" placeholder='{"ability":"…","limit":"…"}'></textarea><button class="dal-btn ghost" id="assistImport" type="button">检查并预览建议</button></details>
+  <details class="dal-adv"><summary>粘贴其他 AI 的建议</summary><label class="dal-field-guide" for="assistRaw">粘贴 JSON 后预览</label><textarea class="dal-textarea" id="assistRaw" placeholder='{"ability":"…","limit":"…"}'></textarea><button class="dal-btn ghost" id="assistImport" type="button">预览建议</button></details>
   <p class="dal-hint" id="assistStatus" role="status" aria-live="polite"></p>
   <div id="assistPreview" hidden></div>
-  <div class="dal-editor-actions"><button class="dal-btn" id="assistApply" type="button" disabled>采用所选内容</button></div>
+  <div class="dal-editor-actions"><button class="dal-btn" id="assistApply" type="button" disabled>采用所选</button></div>
 </dialog>
+<dialog id="dalCoverMore" aria-label="更多">
+  <button type="button" id="btnOpenUpdates">在线更新</button>
+  <button type="button" id="btnOpenGuide" aria-haspopup="dialog" aria-controls="dalGuideDialog">迁移指南</button>
+  <button type="button" id="btnCoverAi" aria-haspopup="dialog" aria-controls="dalAiSettings">AI 辅助设置</button>
+  <button type="button" id="btnCloseMore">收起</button>
+</dialog>
+
 <dialog class="dal-editor dal-ai-settings" id="dalAiSettings" aria-labelledby="aiSettingsTitle">
   <header class="dal-editor-head">
     <div class="dal-ai-head-copy">
-      <span class="dal-ai-kicker">AI ASSIST CONNECTION</span>
       <h2 id="aiSettingsTitle">AI 辅助设置</h2>
     </div>
     <button class="dal-text-action" id="aiSettingsClose" type="button">关闭</button>
@@ -794,41 +823,41 @@
       <p id="aiSettingsHint"></p>
     </div>
     <div class="dal-ai-pane" id="aiHostPanel">
-      <p class="dal-ai-pane-note">直接调用酒馆当前选中的聊天模型生成候选设定，接口地址与密钥沿用酒馆配置。若主聊天预设过重或暂未连接模型，可切换至「自定义 API」独立请求。</p>
+      <p class="dal-ai-pane-note">沿用酒馆的模型、地址和密钥。</p>
     </div>
     <div class="dal-ai-pane" id="aiCustomPanel" hidden>
       <div class="dal-ai-import-bar" id="aiImportPhoneBar" hidden>
-        <span>检测到小手机已保存独立 API 配置</span>
-        <button class="dal-ai-inline-btn" id="aiImportPhoneBtn" type="button">一键填入</button>
+        <span>小手机已有配置</span>
+        <button class="dal-ai-inline-btn" id="aiImportPhoneBtn" type="button">填入</button>
       </div>
       <div class="dal-ai-field">
-        <label class="dal-ai-label" for="aiApiBase">接口地址 <span>Base URL</span></label>
+        <label class="dal-ai-label" for="aiApiBase">接口地址</label>
         <input class="dal-input dal-ai-input" id="aiApiBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1">
-        <span class="dal-ai-micro">填写 OpenAI 兼容接口根地址（自动兼容末尾斜杠或 /chat/completions）。</span>
+        <span class="dal-ai-micro">OpenAI 兼容地址，可含 /chat/completions。</span>
       </div>
       <div class="dal-ai-field">
-        <label class="dal-ai-label" for="aiApiKey">API 密钥 <span>Key</span></label>
+        <label class="dal-ai-label" for="aiApiKey">API 密钥</label>
         <div class="dal-ai-input-row">
-          <input class="dal-input dal-ai-input" id="aiApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...（本地免密接口可留空）">
+          <input class="dal-input dal-ai-input" id="aiApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="免密可留空">
           <button class="dal-ai-inline-btn" id="aiApiKeyToggle" type="button" aria-pressed="false">显示</button>
         </div>
-        <span class="dal-ai-micro">仅按当前酒馆账号保存在本机浏览器，绝不写入角色卡或聊天存档。</span>
+        <span class="dal-ai-micro">按酒馆账号保存在本机浏览器，不写入角色卡或聊天。</span>
       </div>
       <div class="dal-ai-field">
-        <label class="dal-ai-label" for="aiApiModel">模型名称 <span>Model</span></label>
+        <label class="dal-ai-label" for="aiApiModel">模型名称</label>
         <div class="dal-ai-input-row">
-          <input class="dal-input dal-ai-input" id="aiApiModel" type="text" list="aiApiModels" autocomplete="off" spellcheck="false" placeholder="如 gpt-4o-mini / deepseek-chat">
+          <input class="dal-input dal-ai-input" id="aiApiModel" type="text" list="aiApiModels" autocomplete="off" spellcheck="false" placeholder="输入或从列表选择">
           <button class="dal-ai-inline-btn" id="aiFetchModels" type="button">拉取列表</button>
         </div>
         <datalist id="aiApiModels"></datalist>
         <select class="dal-input dal-ai-input dal-ai-model-select" id="aiModelSelect" aria-label="从已拉取的模型中选择" hidden></select>
       </div>
       <div class="dal-ai-field is-inline">
-        <label class="dal-ai-label" for="aiApiTemp">采样温度 <span>0 ~ 2，可留空</span></label>
+        <label class="dal-ai-label" for="aiApiTemp">采样温度 <span>0–2，选填</span></label>
         <input class="dal-input dal-ai-input dal-ai-temp-input" id="aiApiTemp" type="number" min="0" max="2" step="0.1" inputmode="decimal" placeholder="0.7">
       </div>
     </div>
-    <p class="dal-ai-foot-note">角色资料、身世与自由开场白共用此设置。生成内容均先供预览，勾选后才会填入表单。</p>
+    <p class="dal-ai-foot-note">角色、身世和开场共用。先预览，再采用。</p>
   </div>
   <div class="dal-editor-actions dal-ai-settings-foot">
     <div class="dal-ai-foot-left">
@@ -841,14 +870,14 @@
 </dialog>
 <dialog class="dal-editor dal-opening-avatar-dialog" id="dalOpeningAvatarDialog" aria-labelledby="openingAvatarTitle">
   <header class="dal-editor-head"><h2 id="openingAvatarTitle">选择开局头像</h2><button class="dal-text-action" id="openingAvatarClose" type="button">关闭</button></header>
-  <p class="dal-hint" id="openingAvatarHint">开始约会后自动写入本局存档，正文对话、小手机与地图同步使用。</p>
+  <p class="dal-hint" id="openingAvatarHint">开局后，对话、小手机和地图共用。</p>
   <div class="dal-opening-av-saved" id="openingAvatarSaved" hidden></div>
   <div class="dal-opening-av-presets" id="openingAvatarPresets"></div>
   <div class="dal-opening-av-custom">
     <div class="dal-opening-av-row">
-      <button class="dal-btn ghost" id="openingAvatarUploadBtn" type="button">从设备选图裁切 (1:1)</button>
+      <button class="dal-btn ghost" id="openingAvatarUploadBtn" type="button">选图裁切（1∶1）</button>
       <input id="openingAvatarFile" type="file" accept="image/*" hidden>
-      <input class="dal-input dal-opening-av-label" id="openingAvatarLabel" type="text" maxlength="16" placeholder="备注名（选填，如：常服 / 战斗）">
+      <input class="dal-input dal-opening-av-label" id="openingAvatarLabel" type="text" maxlength="16" aria-label="头像备注" placeholder="备注（选填）">
     </div>
     <div class="dal-opening-av-crop" id="openingAvatarCropArea" hidden>
       <canvas id="openingAvatarCanvas" width="288" height="288"></canvas>
@@ -860,7 +889,7 @@
       </div>
     </div>
     <div class="dal-opening-av-url">
-      <input class="dal-input" id="openingAvatarUrl" type="url" placeholder="https://... 粘贴外部图片直链">
+      <input class="dal-input" id="openingAvatarUrl" type="url" aria-label="头像图片直链" placeholder="粘贴 HTTPS 图片直链">
       <button class="dal-btn ghost" id="openingAvatarSaveUrlToLib" type="button">仅收藏</button>
       <button class="dal-btn ghost" id="openingAvatarApplyUrl" type="button">采用直链</button>
     </div>

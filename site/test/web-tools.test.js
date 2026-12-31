@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { diffLines, lineDiff } from '../web/js/lib/line-diff.js';
 import { selectBundle } from '../web/js/lib/bundle.js';
 
+test('下载在传入宿主文档挂载后点击，移除锚点、延后释放网址',async()=>{
+  const {downloadBlob}=await import('../web/js/lib/download.js');
+  const events=[];let later;
+  const host={
+    document:{
+      createElement:tag=>({click(){events.push(['click',tag,this.href,this.download])},remove(){events.push('remove')}}),
+      body:{appendChild:()=>events.push('append')},
+    },
+    URL:{createObjectURL:()=> 'blob:test',revokeObjectURL:u=>events.push(u)},
+    setTimeout(fn,ms){assert.ok(ms>=1500);later=fn},
+  };
+  downloadBlob(new Blob([]),'作品.json',host);
+  assert.deepEqual(events,['append',['click','a','blob:test','作品.json'],'remove']);
+  later();assert.equal(events.at(-1),'blob:test');
+});
+
 test('网页比对逐行标出增删，并能按原顺序恢复新旧正文', () => {
   assert.deepEqual(diffLines('a\r\nb\nc', 'a\r\nd\nc'), [[' ', 'a'], ['-', 'b'], ['+', 'd'], [' ', 'c']]);
   for (const [a, b] of [

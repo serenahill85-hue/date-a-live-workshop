@@ -45,26 +45,26 @@ export function startWorkshopEntry(scriptWindow = globalThis) {
     if (overlay) return overlay;
     overlay = createWorkshopOverlay(host, {
       siteOrigin: SITE_ORIGIN,
-      async onOfflineAction(action, bookName, payload = {}) {
+      async onOfflineAction(action, bookName, payload = {}, host, dialogs) {
         if (bookName && (await host.getCharBookNames()).primary !== bookName) throw new Error('主书已切换，请重新打开管理页。');
         const { workId } = payload;
         if (action === 'export') return exportWork(host, workId);
         let report;
-        if (action === 'migrate') report = await migrateWorks(host,overlay,bookName,payload.source);
-        if (action === 'clearRecord') await clearRecord(host,overlay,bookName,workId);
+        if (action === 'migrate') report = await migrateWorks(host,dialogs,bookName,payload.source);
+        if (action === 'clearRecord') await clearRecord(host,dialogs,bookName,workId);
         if (action === 'pause') await setWorkPaused(host, workId, payload.paused);
         if (action === 'uninstall') {
-          if (!await overlay.confirmArmed({
+          if (!await dialogs.confirmArmed({
             title:'卸载并还原', summaryLines:['将移除这件作品的生效内容，恢复下层和原件。'], actionLabel:'确认卸载'
           })) return;
           if (bookName !== (await host.getCharBookNames()).primary) throw new Error('主书已切换，请重新确认。');
           await executeUninstallWork(host, workId);
         }
         if (action === 'import') {
-          const result = await importBundle(host, overlay, payload.bundle, payload.selectedOrds);
+          const result = await importBundle(host, dialogs, payload.bundle, payload.selectedOrds);
           if (result.cancelled) return;
         }
-        await overlay?.renderOfflineManager(await loadCurrentLedger(host),report);
+        await overlay?.renderOfflineManager(await loadCurrentLedger(host),report,host.writeSignal);
       },
     });
     detachBridge = attachHostBridge(host, overlay, {

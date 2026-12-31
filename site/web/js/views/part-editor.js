@@ -8,7 +8,7 @@ const names = { normal:'常态', smile:'微笑', shy:'害羞', angry:'生气', r
 const templates = {
   standee: { character:'', mode:'sprite', images:{}, layout:'portrait' },
   scene: { name:'' },
-  audio: { name:'', kind:'bgm' },
+  audio: { name:'', kind:'bgm', usage:'' },
   story_pack: { title:'' },
   sticker: { character:'', name:'' },
   theme: { name:'', mode:'auto', mask:0.5, accent:'#9d8041' },
@@ -79,6 +79,7 @@ function fields(kind, d, media) {
     return `
       ${row(select('kind','声音类型',[['bgm','剧场配乐'],['se','剧情音效']]), workName)}
       ${field('id', '替换曲目或新增标识', '选已有曲目，或输入自定义标识', false, 'list="slots-' + d.kind + '"')}
+      ${field('usage', '适用场景（选填，仅新增曲目会提示给剧场）', d.kind === 'se' ? '如 空间震警报突袭' : '如 夜晚天台独白', false, 'maxlength="120"')}
       <div class="ws-actions">
         <label class="btn ws-file-button"><input type="file" accept=".ogg,.opus,.mp3" data-audio-file>${d.hash ? '更换音频' : '选择音频'}</label>
         <span class="ws-muted">OGG / Opus / MP3，单文件 ≤ 3 MB</span>

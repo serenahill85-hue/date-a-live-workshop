@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildImportPlan, executeImportPlan, executeUninstallWork, planForBundle, setWorkPaused } from '../entry/src/core.js';
 import { exportWork } from '../entry/src/bundle.js';
+import { preparePublishDraft } from '../entry/src/extract.js';
 import { createHash } from 'node:crypto';
 import { BACKUP_BOOK_NAME, loadCurrentLedger, loadLedger, saveLedger } from '../entry/src/store.js';
 import { loadSpiritLibrary } from '../entry/src/spirits.js';
@@ -36,6 +37,36 @@ function fixture() {
     remove: id => executeUninstallWork(host, id),
   };
 }
+
+test('D-17 曲目从发布草稿到安装、暂停、恢复和卸载，按类别区分覆盖槽和新增音轨', async () => {
+  const h = fixture(), { host } = h;
+  const audio = () => host.win.__DAL_GAL_MEDIA_OVERRIDE__.audio;
+  const save = host.saveWorldbook;
+  host.saveWorldbook = (book, rows) => { assert.notEqual(book, '甲'); return save(book, rows); };
+  const url = 'https://example.org/quiet.ogg';
+  const data = [
+    {kind:'bgm', id:'daily_warm', name:'替换日常', url},
+    {kind:'se', id:'heartbeat', name:'替换心跳', url, usage:'    '},
+    {kind:'bgm', id:'heartbeat', name:'钟楼', url, usage:'  天台 \n 独白  '},
+    {kind:'se', id:'bell', name:'回声', url, usage:'声'.repeat(170)},
+  ];
+  const draft = await preparePublishDraft(host,{type:'parts',parts:data.map(data=>({kind:'audio',data}))});
+  assert.deepEqual(draft.parts[0].data, data[0], '无说明的旧作品字段和指纹不变');
+  assert.deepEqual(draft.parts.map(p=>p.data.usage),[undefined,undefined,'天台 独白','声'.repeat(120)]);
+  await h.install('音轨',draft.parts);
+  assert.deepEqual(audio().map(a=>[a.kind,a.name,a.replacesBuiltin]),[
+    ['bgm','替换日常',true],['se','替换心跳',true],['bgm','钟楼',false],['se','回声',false],
+  ]);
+  const active = structuredClone(audio());
+  await setWorkPaused(host,'音轨',true);
+  assert.deepEqual(audio(),[]);
+  const exported = await exportWork(host,'音轨');
+  assert.deepEqual(exported.parts.map(p=>p.data),draft.parts.map(p=>p.data));
+  await setWorkPaused(host,'音轨',false);
+  assert.deepEqual(audio(),active);
+  await h.remove('音轨');
+  assert.deepEqual(audio(),[]);
+});
 
 const entry = content => ({ kind: 'entry', op: 'replace', targetKey: '人物目录', data: { name: '人物目录', content } });
 const partsOf = id => [
@@ -345,6 +376,213 @@ test('暂停保留新增脚本的本机设置及正则手改，导出只发送�
   assert.equal((await h.host.getCharScripts()).length,1);
 });
 
+test('3.3 递归定位原脚本，优先 ID，更新、暂停、重启和卸载都在旧文件夹原位',async()=>{
+  for(const key of ['scripts','value']){
+    const h=fixture();
+    const tree=[
+      {type:'script',id:'same-name',name:'旧按钮',content:'不要改'},
+      {type:'folder',name:'目录',[key]:[
+        {type:'folder',name:'次级',scripts:[
+          {type:'script',id:'target',name:'旧按钮',content:'旧',data:{level:2},enabled:true},
+        ]},
+      ]},
+    ];
+    await h.host.saveCharScripts(structuredClone(tree));
+    const live=async()=>{const scripts=await h.host.getCharScripts();
+      assert.equal(scripts.length,2);assert.deepEqual(scripts[0],tree[0]);
+      return scripts[1][key][0].scripts[0]};
+    const item=v=>({kind:'script',op:'replace',targetName:'旧按钮',targetKey:'target',data:{id:'target',name:'按钮',content:v}});
+    await h.install('w',[item('第一版')]);assert.equal((await live()).content,'第一版');
+    await h.install('w',[item('第二版')]);assert.equal((await live()).content,'第二版');
+    await setWorkPaused(h.host,'w',true);assert.deepEqual(await h.host.getCharScripts(),tree);
+    await setWorkPaused(h.host,'w',false);assert.equal((await live()).content,'第二版');
+    await h.remove('w');assert.deepEqual(await h.host.getCharScripts(),tree);
+    await h.install('switch',[{kind:'script',op:'disable',targetKey:'target'}]);
+    assert.equal((await live()).enabled,false);
+    await h.remove('switch');assert.deepEqual(await h.host.getCharScripts(),tree);
+  }
+});
+
+test('3.3 脚本名称作为目标时，先找作者给的精确 ID。替换稿没有 ID 时沿用原件 ID',async()=>{
+  const h=fixture();
+  const tree=[{type:'script',id:'other',name:'同名',content:'不要改'},
+    {type:'folder',name:'书架',value:[{type:'script',id:'exact',name:'同名',content:'原文'}]}];
+  await h.host.saveCharScripts(structuredClone(tree));
+  await h.install('旧件',[{kind:'script',op:'replace',targetKey:'同名',data:{id:'exact',name:'同名',content:'替换'}}]);
+  let live=await h.host.getCharScripts();
+  assert.deepEqual(live[0],tree[0]);assert.equal(live[1].value[0].content,'替换');
+  await h.remove('旧件');
+  await h.install('遗留稿',[{kind:'script',op:'replace',targetKey:'exact',data:{id:null,name:'替换',content:'无 ID 的旧稿'}}]);
+  live=await h.host.getCharScripts();
+  assert.equal(live[1].value[0].id,'exact');
+  await h.remove('遗留稿');
+  assert.deepEqual(await h.host.getCharScripts(),tree);
+});
+
+test('3.3 同一件作品的多条脚本移入同一文件夹，暂停重启不打乱玩家安排的顺序',async()=>{
+  const h=fixture();
+  const parts=['one','two','three'].map(id=>({kind:'script',op:'add',data:{id,name:id,content:id}}));
+  await h.install('顺序',parts);
+  const [keep,one,two,three]=await h.host.getCharScripts();
+  const tree=[{type:'folder',name:'脚本',value:[three,one,two,keep]}];
+  await h.host.saveCharScripts(structuredClone(tree));
+  await setWorkPaused(h.host,'顺序',true);
+  await setWorkPaused(h.host,'顺序',false);
+  assert.deepEqual(await h.host.getCharScripts(),tree);
+});
+
+test('3.3 新增脚本被玩家收进目录后更新和暂停重启仍在原处，旧清单也可还原',async()=>{
+  const h=fixture();
+  const part={kind:'script',op:'add',data:{name:'新增',id:'new-s',content:'// 1'}};
+  await h.install('收藏',[part]);
+  const rows=await h.host.getCharScripts(),other={id:'keep',name:'后项',type:'script',content:'保留'};
+  const folder={type:'folder',id:'my-folder',name:'收藏夹',value:[rows.pop(),other]};
+  await h.host.saveCharScripts([...rows,folder]);
+  const check=async text=>{
+    const scripts=await h.host.getCharScripts();
+    assert.equal(scripts.length,2);
+    assert.equal(scripts[1].value[0].content,text);
+    assert.deepEqual(scripts[1].value[1],other);
+  };
+  await h.install('收藏',[{...part,data:{...part.data,content:'// 2'}}]);
+  await check('// 2');
+  const ledger=await loadCurrentLedger(h.host);
+  delete ledger.installed['收藏'].parts;
+  await saveLedger(h.host,ledger);
+  await setWorkPaused(h.host,'收藏',true);
+  assert.deepEqual((await h.host.getCharScripts())[1].value,[other]);
+  await setWorkPaused(h.host,'收藏',false);
+  await check('// 2');
+  await h.remove('收藏');
+  assert.deepEqual((await h.host.getCharScripts())[1].value,[other]);
+});
+
+test('3.3 暂停凭稳定部件键恢复本机脚本设置，旧版按记录位置的备份也不串位',async()=>{
+  for(const old of [false,true]) {
+    const h=fixture();
+    const parts=['sa','sb'].map(id=>({kind:'script',op:'add',data:{id,name:id,content:'// '+id}}));
+    await h.install('修正',[...parts,{kind:'entry',op:'add',data:{name:'伴随条目',content:'正文'}}]);
+    const live=await h.host.getCharScripts();
+    for (const row of live.slice(1)) row.data={private:row.id};
+    await h.host.saveCharScripts(live);
+    await setWorkPaused(h.host,'修正',true);
+    const ledger=await loadCurrentLedger(h.host), inst=ledger.installed['修正'];
+    const stash=h.books[BACKUP_BOOK_NAME].find(row=>row.name.startsWith('[backup] paused:'));
+    const raw=JSON.parse(stash.content);
+    if(old){
+      raw.payload=Object.fromEntries(Object.values(raw.payload).map(v=>[v.settings.private==='sa'?0:1,v]));
+      stash.content=JSON.stringify(raw);
+    } else assert.ok(Object.keys(raw.payload).every(key=>!/^\d+$/.test(key)));
+    inst.parts.reverse();
+    await saveLedger(h.host,ledger);
+    await setWorkPaused(h.host,'修正',false);
+    assert.deepEqual((await h.host.getCharScripts()).slice(1).map(r=>[r.id,r.data.private]),[['sb','sb'],['sa','sa']]);
+    assert.doesNotMatch(JSON.stringify(await exportWork(h.host,'修正')),/private/);
+  }
+});
+
+test('3.4 手改脚本配置再升级、暂停、启用仍保留本地值，新版只补新字段',async()=>{
+  const h=fixture();
+  const part=(content,data)=>({kind:'script',op:'add',data:{id:'私设',name:'助手',content,data}});
+  await h.install('升级',[part('旧',{mode:'作者'})]);
+  const scripts=await h.host.getCharScripts();
+  scripts.at(-1).data={mode:'自选',volume:3};
+  await h.host.saveCharScripts(scripts);
+  await h.install('升级',[part('新',{mode:'新版',newKey:2})]);
+  await setWorkPaused(h.host,'升级',true);await setWorkPaused(h.host,'升级',false);
+  const updated=(await h.host.getCharScripts()).at(-1);
+  assert.equal(updated.content,'新');
+  assert.deepEqual(updated.data,{mode:'自选',volume:3,newKey:2});
+});
+
+test('旧脚本空 ID 在非安全上下文仍分配唯一标识，按原件替换不改变原 ID',async t=>{
+  t.mock.method(crypto,'randomUUID',()=>{throw Error('局域网不可用')});
+  const {normalizeScript}=await import('../shared/parts.js');
+  const h=fixture(),name='两个同名按钮';
+  const ids=new Set([undefined,'',' ',null,'null'].map(id=>normalizeScript({id,name,content:'// ...'}).id));
+  assert.equal(ids.size,5);
+  assert.ok([...ids].every(id=>id && id!=='null'));
+  await h.install('旧稿',[{kind:'script',op:'add',data:{id:null,name,content:'//ok'}}]);
+  const id=(await h.host.getCharScripts()).at(-1).id;
+  assert.ok(id && id!=='null');
+  await setWorkPaused(h.host,'旧稿',true);await setWorkPaused(h.host,'旧稿',false);
+  assert.equal((await h.host.getCharScripts()).at(-1).id,id);
+  await h.remove('旧稿');
+  assert.equal((await h.host.getCharScripts()).length,1);
+});
+
+test('覆盖脚本、正则换版和停启保留个人设置、运行时按钮、开关，卸载只去掉未改作者默认值',async()=>{
+  const h=fixture();
+  await h.host.saveCharScripts([{type:'script',id:'sc',name:'按钮',content:'原件',enabled:true,
+    data:{旧设定:1},button:{enabled:true,buttons:[{name:'原件',visible:true}]}}]);
+  const make=v=>[
+    {kind:'script',op:'replace',targetKey:'sc',data:{id:'sc',name:'按钮',enabled:true,content:v,
+      data:{字号:12,版本:v},button:{enabled:true,buttons:[{name:v,visible:true}]}}},
+    {kind:'regex',op:'replace',targetKey:'rx',data:{id:'rx',script_name:'正则',enabled:true,find_regex:'/a/',replace_string:v}},
+  ];
+  const install=v=>h.install('组合',make(v));
+  await install('旧版');
+  const scripts=await h.host.getCharScripts(),regex=await h.host.getCharRegexes();
+  Object.assign(scripts[0].data,{字号:19,新设定:'本机私有'});
+  scripts[0].button.buttons.push({name:'临时按钮',visible:false});
+  scripts[0].enabled=regex[0].enabled=false;
+  await h.host.saveCharScripts(scripts);await h.host.saveCharRegexes(regex);
+  const check=async content=>{
+    const [s]=await h.host.getCharScripts(),[r]=await h.host.getCharRegexes(),base=content==='原件';
+    assert.equal(s.content,content);
+    assert.equal(s.enabled,false);assert.equal(r.enabled,false);
+    assert.equal(r.replace_string,base?'原版':content);
+    assert.deepEqual(s.data,{旧设定:1,字号:19,新设定:'本机私有',...(!base && {版本:content})});
+    assert.deepEqual(s.button.buttons,[{name:content,visible:true},{name:'临时按钮',visible:false}]);
+    if(!base)assert.doesNotMatch(JSON.stringify(await exportWork(h.host,'组合')),/临时按钮|本机私有/);
+  };
+  await install('新版');
+  await check('新版');
+  await setWorkPaused(h.host,'组合',true);await check('原件');
+  await setWorkPaused(h.host,'组合',false);await check('新版');
+  await h.remove('组合');await check('原件');
+});
+
+test('新增部件暂停时换版仍记得个人修改，作品包仍为作者公开设置',async()=>{
+  const h=fixture(),sc=v=>({kind:'script',op:'add',data:{id:'addon',enabled:true,name:'助手',content:v,data:{作者:v}}});
+  await h.install('扩展',[sc('旧')]);
+  const scripts=await h.host.getCharScripts();
+  scripts.at(-1).data.私设=9;scripts.at(-1).enabled=false;
+  await h.host.saveCharScripts(scripts);await setWorkPaused(h.host,'扩展',true);
+  await h.install('扩展',[sc('新')]);
+  const updated=(await h.host.getCharScripts()).at(-1);
+  assert.equal(updated.enabled,false);
+  assert.deepEqual(updated.data,{作者:'新',私设:9});
+  assert.doesNotMatch(JSON.stringify(await exportWork(h.host,'扩展')),/私设/);
+  await h.remove('扩展');
+  assert.ok(JSON.stringify(h.books[BACKUP_BOOK_NAME]).includes('私设'));
+});
+
+test('3.4 暂停再启用不点亮手动关闭的新增条目，手改覆盖项改名后卸载按 UID 留档',async()=>{
+  const h=fixture();
+  await h.install('混合',[
+    {kind:'entry',op:'replace',targetKey:'人物目录',data:{name:'人物目录',content:'替换'}},
+    {kind:'entry',op:'add',data:{name:'扩展',content:'新',enabled:true}},
+  ]);
+  h.books.甲[1].enabled=false;
+  await setWorkPaused(h.host,'混合',true);await setWorkPaused(h.host,'混合',false);
+  assert.equal(h.books.甲[1].enabled,false);
+  assert.equal(loadLedger(h.host).installed.混合.records[0].uid,42);
+  Object.assign(h.books.甲[0],{name:'玩家更名',content:'手改的正文'});
+  await h.remove('混合');
+  assert.deepEqual(h.books.甲.map(({name,enabled,content,uid})=>[name,enabled,content,uid]),
+    [['人物目录',true,'甲原版',42],['【卸载留档】玩家更名',false,'手改的正文',undefined]]);
+});
+
+test('3.3 宿主共享脚本树时嵌套更新失败不会提前改坏回滚基线',async()=>{
+  const h=fixture(),tree=[{type:'folder',scripts:[{id:'nested',type:'script',name:'按钮',content:'未变'}]}];
+  const original=structuredClone(tree);
+  h.host.getCharScripts=()=>tree;
+  h.host.saveCharScripts=async items=>{tree.splice(0,tree.length,...items);if(tree[0].scripts[0].content==='变更')throw Error('落盘失败')};
+  await assert.rejects(h.install('按钮',[{kind:'script',op:'replace',targetKey:'nested',data:{id:'nested',name:'按钮',content:'变更'}}]),/落盘失败/);
+  assert.deepEqual(tree,original);
+});
+
 for (const [kind, get, save, part] of [
   ['regex','getCharRegexes','saveCharRegexes',{id:'new-rx',script_name:'正则',find_regex:'/x/',replace_string:'新正则'}],
   ['script','getCharScripts','saveCharScripts',{id:'new-sc',name:'脚本',content:'// 新脚本'}],
@@ -527,6 +765,148 @@ test('P21 单件更新按原勾选匹配调序部件，显式改选仍生效，�
   assert.equal((await update([0])).ok,true);
   assert.deepEqual((await h.host.getCharScripts()).map(s=>s.id),['sc','sc-extra']);
   assert.equal(h.books.甲.length,1);
+});
+
+function remoteSelection() {
+  const h = fixture(), requests = [];
+  const siteOrigin = 'https://example.invalid';
+  const bundle = {work:{id:'mix',title:'新月',version:1,revision:1},parts:[
+    {kind:'script',name:'未选脚本',data:{id:'never',name:'未选脚本',content:'// 新脚本'}},
+    {kind:'entry',name:'夜谈',data:{name:'夜谈',content:'初稿'}},
+    {kind:'avatar',name:'不应取图',data:{roleName:'月见',image:'a'.repeat(64)}},
+    {kind:'story_pack',name:'夜雨',data:{title:'夜雨',setting:'毕业前夜'}},
+  ].map((p,ord)=>({...p,ord,op:'add'}))};
+  h.host.fetchJson = async url => {
+    const u = new URL(url);
+    assert.equal(u.origin + u.pathname, siteOrigin+'/api/works/mix/bundle');
+    requests.push(u.search);
+    const chosen = u.searchParams.get('ords')?.split(',').map(Number);
+    return structuredClone({...bundle,parts:bundle.parts.filter(p=>!chosen || chosen.includes(p.ord))});
+  };
+  let onMessage, reply;
+  h.host.win.addEventListener = (_,fn)=>{onMessage=fn;};
+  const frame = {postMessage:msg=>{reply=msg;}};
+  const attach = async () => {
+    const {attachHostBridge} = await import('../entry/src/bridge.js');
+    attachHostBridge(h.host,{contentWindow:frame,confirmArmed:async()=>true},{siteOrigin});
+  };
+  const call = async (action, payload = {}) => {
+    if (!onMessage) await attach();
+    await onMessage({origin:siteOrigin,source:frame,data:{ns:'dal-workshop',dir:'req',id:'mix',action,
+      payload:{workId:'mix',...payload}}});
+    return reply;
+  };
+  return {...h,requests,bundle,call,record:()=>loadLedger(h.host).installed.mix};
+}
+
+test('3.4 批量同步有作品已下架时汇报失败列表，后续正常项继续更新',async()=>{
+  const {host,install,call,bundle,books}=remoteSelection();
+  await install('下架',[{kind:'entry',op:'add',data:{name:'旧件',content:'保留'}}]);
+  await call('importWork',{selectedOrds:[1]});
+  const fetch=host.fetchJson;
+  host.fetchJson=url=>{
+    if(decodeURIComponent(url).includes('/下架/'))throw Error('已下架');
+    return fetch(url);
+  };
+  bundle.work.version++;
+  bundle.parts[1].data.content='第二版';
+  const result=await call('importBatch',{workIds:['下架','mix']});
+  assert.equal(result.ok,true);
+  assert.equal(result.result.count,1);
+  assert.match(result.result.failures.join(),/下架/);
+  assert.equal(books.甲.find(r=>r.name==='夜谈').content,'第二版');
+});
+
+test('D20 详情页按真实序号取两件，更新、暂停恢复和批量同步沿用勾选，卸载不串件', async () => {
+  const {host,books,requests,bundle,call,record} = remoteSelection();
+  const original = structuredClone(books.甲);
+  const installed = await call('importWork',{selectedOrds:[3,'1',3],revision:1});
+  assert.equal(installed.ok,true,installed.error);
+  assert.deepEqual(requests,['?ords=1,3']);
+  assert.deepEqual(record().parts.map(p=>p.ord),[1,3]);
+  assert.deepEqual(record().records.map(p=>p.ord),[1,3]);
+  assert.deepEqual((await exportWork(host,'mix')).parts.map(p=>p.ord),[1,3]);
+  await setWorkPaused(host,'mix',true);
+  await setWorkPaused(host,'mix',false);
+  bundle.work.version++;
+  bundle.parts[1].data.content = '第二稿';
+  assert.equal((await call('importWork')).ok,true);
+  assert.equal(books.甲[1].content,'第二稿');
+  bundle.parts[3].data.setting = '雨过天晴';
+  assert.equal((await call('importBatch',{workIds:['mix','其他','mix']})).result.count,1);
+  assert.match(books.甲[2].content,/雨过天晴/);
+  assert.deepEqual(requests,Array(3).fill('?ords=1,3'));
+  assert.deepEqual(record().records.map(p=>p.ord),[1,3]);
+  assert.deepEqual((await host.getCharScripts()).map(s=>s.id),['sc']);
+  assert.equal((await call('uninstallWork')).ok,true);
+  assert.equal(record(),undefined);
+  assert.deepEqual(books.甲,original);
+});
+
+test('D20 作者调序后按原身份重算再记住新序号，已下架的选项不被同序号新项顶替', async () => {
+  const {host,books,requests,bundle,call,record} = remoteSelection();
+  await call('importWork',{selectedOrds:[1]});
+  bundle.work.version++;
+  bundle.parts[1].ord = 0;
+  bundle.parts[1].data.content = '调序稿';
+  bundle.parts[0].ord = 1;
+  const batch = await call('importBatch',{workIds:['mix']});
+  assert.equal(batch.result.count,1);
+  assert.equal(books.甲[1].content,'调序稿');
+  assert.equal(record().records[0].ord,0);
+  assert.equal((await call('importWork')).ok,true);
+  assert.deepEqual(requests,['?ords=1','?ords=1','','?ords=0']);
+  bundle.parts.splice(1,1);
+  assert.equal((await call('importWork')).ok,false);
+  assert.equal(books.甲[1].content,'调序稿');
+  assert.deepEqual((await host.getCharScripts()).map(s=>s.id),['sc']);
+});
+
+test('D20 旧账本没有完整序号时用全包找回原选项，局部缺件或详情页过期不覆盖现有安装', async () => {
+  const {host,books,requests,call,record} = remoteSelection();
+  await call('importWork',{selectedOrds:[1,3]});
+  const old = await loadCurrentLedger(host);
+  delete old.installed.mix.parts[1].ord;
+  await saveLedger(host,old);
+  assert.equal((await call('importWork')).ok,true);
+  assert.deepEqual(requests,['?ords=1,3','?ords=1,3']);
+  delete old.installed.mix.records[1].ord;
+  await saveLedger(host,old);
+  assert.equal((await call('importWork')).ok,true);
+  assert.deepEqual(requests,['?ords=1,3','?ords=1,3','']);
+  const before = record();
+  for (const payload of [{selectedOrds:[1,5]}, {selectedOrds:[0],revision:0}, {selectedOrds:['']}, {selectedOrds:[]}]) {
+    assert.equal((await call('importWork',payload)).ok,false);
+    assert.deepEqual(record(),before);
+  }
+  assert.deepEqual(requests.slice(3),['?ords=1,5','?ords=0']);
+  assert.equal(books.甲.length,3);
+});
+
+test('D20 只剩 records 时仍可按需更新，子集响应缺 ord 则用完整清单原位置找回', async () => {
+  const {host,requests,call,record} = remoteSelection();
+  await call('importWork',{selectedOrds:[1]});
+  const old = await loadCurrentLedger(host);
+  delete old.installed.mix.parts;
+  delete old.installed.mix.selectedParts;
+  await saveLedger(host,old);
+  const fetchBundle = host.fetchJson;
+  host.fetchJson = async url => {
+    const response = await fetchBundle(url);
+    response.parts.forEach(p=>{ delete p.ord; });
+    return response;
+  };
+  const reply = await call('importWork');
+  assert.equal(reply.ok,true,reply.error);
+  assert.deepEqual(requests,['?ords=1','?ords=1','']);
+  assert.equal(record().records[0].ord,1);
+});
+
+test('D20 无显式 ord 的旧整包先标原序号再过滤，离线清单不得从零重排', async () => {
+  const {host,bundle} = remoteSelection();
+  bundle.parts.forEach(p=>{ delete p.ord; });
+  assert.deepEqual(buildImportPlan(host,bundle,[1,3]).parts.map(p=>p.ord),[1,3]);
+  assert.deepEqual((await planForBundle(host,bundle,[1,3])).parts.map(p=>p.ord),[1,3]);
 });
 
 test('P21 宿主确认等待和结束各通知一次，用户取消或异常不留悬挂计时器', async () => {
@@ -761,4 +1141,24 @@ test('迁移能读 Gal、补丁、预览和预发布后缀，按数字顺序选�
    const info=await managementInfo(h.host,await loadCurrentLedger(h.host));
    assert.equal(info.migration.source,label(target==='2.1.1-Gal'?'2.1.0-p11':older),target);
  }
+});
+
+test('P22 D20 旧台账仅剩 records 时，同名 SE 与 BGM 调序也要认回原曲目标识', async()=>{
+  const {host,requests,bundle,call,record}=remoteSelection();
+  const audio=(ord,kind)=>({kind:'audio',name:'月光',ord,op:'add',data:{kind,id:'moon',name:'月光',url:'https://example.invalid/moon.ogg'}});
+  bundle.parts[1]=audio(1,'bgm');
+  bundle.parts[3]=audio(3,'se');
+  const result=await call('importWork',{selectedOrds:[1]});
+  assert.equal(result.ok,true,result.error);
+  const old=await loadCurrentLedger(host);
+  delete old.installed.mix.parts;delete old.installed.mix.selectedParts;
+  await saveLedger(host,old);
+  bundle.parts[1]=audio(1,'se');
+  bundle.parts[3]=audio(3,'bgm');
+  bundle.work.version++;
+  const reply=await call('importWork');
+  assert.equal(reply.ok,true,reply.error);
+  assert.equal(record().records[0].targetKey,'bgm:moon');
+  assert.equal(record().records[0].ord,3);
+  assert.deepEqual(requests,['?ords=1','?ords=1','']);
 });

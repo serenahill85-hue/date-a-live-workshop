@@ -20,6 +20,12 @@ const expectedHostOrigin = normalizeHostOrigin(rawStOrigin);
 const customSchemeHost = /^(?:tauri|app):/i.test(expectedHostOrigin);
 
 const pending = new Map();
+let backPort;
+function closeDialog() {
+  const dialog = document.querySelector('dialog[open]');
+  if (dialog?.requestClose) dialog.requestClose();
+  else dialog?.close();
+}
 
 function requestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -46,9 +52,7 @@ function isHostReply(event, back = false) {
 if (embedded && window.parent && window.parent !== window) {
   window.addEventListener('message', e => {
     if (e.data?.ns === 'dal-workshop' && e.data.dir === 'back' && isHostReply(e, true)) {
-      const dialog = document.querySelector('dialog[open]');
-      if (dialog?.requestClose) dialog.requestClose();
-      else dialog?.close();
+      closeDialog();
       return;
     }
     const receive = pending.get(e.data?.id);
@@ -69,7 +73,7 @@ if (embedded && window.parent && window.parent !== window) {
   }
 }
 
-export function callHost(action, payload = {}, timeoutMs = 45_000) {
+export function callHost(action, payload = {}, timeoutMs = 15_000) {
   if (!embedded || !window.parent || window.parent === window) {
     return Promise.reject(new Error('请在酒馆角色卡封面点击「创意工坊」打开后再执行此操作'));
   }
@@ -78,10 +82,26 @@ export function callHost(action, payload = {}, timeoutMs = 45_000) {
   }
   return new Promise((resolve, reject) => {
     const id = requestId();
-    // 仅向可精确指定来源的父窗口传递端口。原生自定义协议沿用其父窗口校验。
-    const channel = !customSchemeHost && typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    // 自定义协议可能只暴露 null 来源。回执和弹窗返回键均可走宿主收到的专用端口。
+    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    const ports = channel ? [channel.port2] : [];
+    if (customSchemeHost && channel && action==='dialogState') {
+      backPort?.close();
+      backPort=null;
+      if (payload.open) {
+        const back=new MessageChannel();
+        ports.push(back.port2);
+        backPort=back.port1;
+        backPort.onmessage=({data})=>{
+          if (back.port1!==backPort || data?.ns!=='dal-workshop' || data.dir!=='back') return;
+          backPort.close();
+          backPort=null;
+          closeDialog();
+        };
+      }
+    }
     let timer, armedAt;
-    let remaining = timeoutMs, paused = false;
+    let remaining = Math.min(15_000,timeoutMs), paused = false;
     function resumeTimers() {
       armedAt = Date.now();
       timer = setTimeout(() => {
@@ -115,10 +135,10 @@ export function callHost(action, payload = {}, timeoutMs = 45_000) {
     if (channel) channel.port1.onmessage = event => receive(event.data);
     const targetOrigin = customSchemeHost ? '*' : expectedHostOrigin;
     try {
-      window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload, pauseForConfirmation:true },
-        targetOrigin, channel ? [channel.port2] : []);
+      window.parent.postMessage({ ns: 'dal-workshop', dir: 'req', id, action, payload, pauseForConfirmation:true,timeoutMs:remaining },
+        targetOrigin, ports);
     } catch (error) {
-      channel?.port2.close();
+      for(const port of ports)port.close();
       cleanup();
       reject(error);
     }

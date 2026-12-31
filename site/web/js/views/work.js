@@ -1,5 +1,5 @@
 // 作品详情页：自适应渲染角色档案卡 / 开局存档摘要 / 图包画廊（含亲密模糊开关） / 部件差异勾选，免登录即可一键导入。
-import { $, $$, esc, icon, toast } from '../lib/dom.js';
+import { $, $$, esc, icon, toast, actionDialog } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { ensureAuth } from '../lib/auth.js';
 import { callHost, embedded } from '../lib/bridge.js';
@@ -189,20 +189,21 @@ export async function renderWork(container, workId, appCtx) {
     btn.disabled = true;
     try {
       if (embedded && btn.id === 'btnImportWork') {
-        const res = await callHost('importWork', { workId: work.id, selectedOrds });
+        const res = await callHost('importWork', { workId: work.id, selectedOrds, revision: work.revision });
         if (res?.cancelled) {
           btn.disabled = false;
           return;
         }
-        await api(`/api/works/${encodeURIComponent(work.id)}/downloaded`, { method: 'POST' }).catch(() => {});
-        await appCtx.refreshHostStatus();
+        api(`/api/works/${encodeURIComponent(work.id)}/downloaded`, { method: 'POST' }).catch(() => {});
+        btn.disabled=false;
         toast(`已导入「${work.title}」`);
-        await renderWork(container, work.id, appCtx);
+        await appCtx.refreshHostStatus();
+        if(!appCtx.isRouteStale?.())await renderWork(container, work.id, appCtx);
       } else {
         const query = selectedOrds.length < work.parts.length ? `?ords=${selectedOrds.join(',')}` : '';
         const bundle = await api(`/api/works/${encodeURIComponent(work.id)}/bundle${query}`);
         downloadBundle(selectBundle(bundle, selectedOrds, partImageHashes));
-        await api(`/api/works/${encodeURIComponent(work.id)}/downloaded`, { method: 'POST' }).catch(() => {});
+        api(`/api/works/${encodeURIComponent(work.id)}/downloaded`, { method: 'POST' }).catch(() => {});
         toast('已下载作品包 JSON');
       }
     } catch (err) {
@@ -234,7 +235,8 @@ export async function renderWork(container, workId, appCtx) {
 
   // 撤回
   $('#btnWithdrawWork', container)?.addEventListener('click', async () => {
-    if (!confirm(`确定撤回「${work.title}」吗？撤回后公开列表不再展示，已导入玩家的本地数据不受影响。`)) return;
+    if (!await actionDialog({title:'撤回作品',action:'确认撤回',
+      message:`撤回「${work.title}」后，公开列表不再展示，已导入玩家的本地数据不受影响。`}) || !container.isConnected) return;
     try {
       await api(`/api/works/${encodeURIComponent(work.id)}`, { method: 'DELETE' });
       toast('作品已撤回');
@@ -248,8 +250,8 @@ export async function renderWork(container, workId, appCtx) {
   $('#btnReportWork', container)?.addEventListener('click', async () => {
     const user = await ensureAuth();
     if (!user) return;
-    const reason = prompt('请简要填写举报原因：');
-    if (!reason || !reason.trim()) return;
+    const reason = await actionDialog({title:'举报作品',input:'举报原因',action:'提交举报'});
+    if (!reason?.trim() || !container.isConnected) return;
     try {
       await api('/api/reports', { method: 'POST', body: { workId: work.id, reason: reason.trim() } });
       toast('已提交举报');
@@ -335,6 +337,7 @@ function renderSaveCard(sv) {
         <div class="ws-kv"><dt>世界线原主角</dt><dd>${esc(worldMap[d.world] || d.world || '五河士道在场')}</dd></div>
         <div class="ws-kv"><dt>初始舞台与时间</dt><dd>${esc([d.stage, d.startPoint].filter(Boolean).join(' · ') || '天宫市 · 4月10日')}</dd></div>
         <div class="ws-kv"><dt>随档原创精灵</dt><dd>${esc(customNames.length ? customNames.join('、') : '无（纯原作阵容）')}</dd></div>
+        <div class="ws-kv"><dt>随档本局词条</dt><dd>${Array.isArray(d.extraLore) ? d.extraLore.length : 0} 条</dd></div>
       </dl>
     </section>`;
 }
@@ -413,7 +416,7 @@ function renderPartInspect(p) {
   if (p.kind === 'sticker') return code([d.character, d.name, d.meaning].filter(Boolean).join(' · '));
   if (p.kind === 'phone_preset') return code(JSON.stringify(d.preset, null, 2));
   if (p.kind === 'audio') {
-    const content = code(`${d.kind.toUpperCase()} · ${d.id} · ${d.name}`);
+    const content = code(`${d.kind.toUpperCase()} · ${d.id} · ${d.name}`) + (d.usage ? `<p class="ws-muted">适用场景 · ${esc(d.usage)}</p>` : '');
     if (d.url) return content + code(`外部音频 · ${new URL(d.url).hostname}`);
     return content + `<audio controls preload="none" src="/api/audio/${esc(d.hash)}.${esc(d.ext)}"></audio>`;
   }

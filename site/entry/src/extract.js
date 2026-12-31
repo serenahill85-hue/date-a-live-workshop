@@ -1,6 +1,6 @@
 // 内容仅在卡内比较。发布台先拿选项名，作者勾选后才取对应原文和图片。
 import { PROTECTED_OPENING_UIDS } from '../../shared/card-catalog.js';
-import { normalizeEntry, normalizeRegex, oneLine, partName, workHashInput } from '../../shared/parts.js';
+import { normalizeEntry, normalizeRegex, normalizeSave, oneLine, partName, workHashInput } from '../../shared/parts.js';
 import { sha256Hex } from '../../shared/digest.js';
 import { incomingPart } from './bundle.js';
 import { collectMedia } from './media.js';
@@ -35,7 +35,9 @@ async function available(host) {
   }
   for (const row of await host.getCharRegexes()) compare('regex',normalizeRegex(row));
   const ctx = host.win.SillyTavern?.getContext?.();
-  const draft = ctx?.chat?.[1]?.extra?.dal_opening?.openingDraft;
+  const receipt = ctx?.chat?.[1]?.extra?.dal_opening;
+  const draft = receipt?.openingDraft && {...receipt.openingDraft};
+  if (draft && Array.isArray(receipt.extraLore)) draft.extraLore = receipt.extraLore;
   const saves = loadSavesStore(host);
   for (const row of [draft && {name:'本局开局',draft}, saves.last, ...saves.slots]) {
     if (row?.draft && !row.workId) add('save', {name:row.name || '上次开局', draft:row.draft});
@@ -69,6 +71,7 @@ export async function extractFromCard(host, selection) {
 }
 
 export async function preparePublishDraft(host, draft) {
+  if (draft?.type === 'save') return {type:'save',save:normalizeSave(draft.save)};
   if (draft?.type !== 'parts') return draft || null;
   const parts = draft.parts.map(incomingPart);
   return {type:'parts',parts,...await collectMedia(host,parts,draft)};

@@ -1,13 +1,13 @@
 // 所有作品共用同一套导入、冲突、暂停和还原路径，媒体不进全局变量。
-import { normalizePart, stableStringify, avatarKey, checkSpiritName, checkTargetGuard, workHashInput, isCoreTarget, KIND_OPS, compileStoryEntry } from '../../shared/parts.js';
+import { normalizePart, scriptId, stableStringify, avatarKey, checkSpiritName, checkTargetGuard, workHashInput, isCoreTarget, KIND_OPS, compileStoryEntry } from '../../shared/parts.js';
 import { withCardWriteLock } from '../../shared/card-write-lock.js';
 import { sha256Hex } from '../../shared/digest.js';
 import { analyzeCode } from '../../shared/codeflags.js';
-import { checkWorkId, incomingPart, protectTarget, storeParts, installedParts, forgetParts, bundleIdentity } from './bundle.js';
+import { findScript, checkWorkId, incomingPart, protectTarget, storeParts, installedParts, forgetParts, bundleIdentity } from './bundle.js';
 import { applyRuntimeMediaHooks, collectMedia, persistImages } from './media.js';
 import { checkSaveCapacity, loadSavesStore, removeSavesByWork, upsertSaveSlot } from './saves.js';
 import { loadSpiritLibrary, removeLibrarySpiritsByWork, upsertLibrarySpirit } from './spirits.js';
-import { captureLedger, loadCurrentLedger, loadLedger, modBackups, otherBookHasWork, otherBookUsesExtension, saveLedger } from './store.js';
+import { BACKUP_BOOK_NAME, captureLedger, loadCurrentLedger, loadLedger, modBackups, otherBookHasWork, otherBookUsesExtension, saveLedger } from './store.js';
 
 function fnvHash(str) {
   let h = 2166136261;
@@ -39,18 +39,30 @@ function ownersOf(ledger, rec) {
   return owners.sort((a, b) => ledger.installed[a.workId].installedAt - ledger.installed[b.workId].installedAt);
 }
 
+function applyPersonal(next,personal) {
+  if (!personal) return next;
+  if (personal.row) Object.assign(next,personal.row);
+  if (personal.enabled!=null) next.enabled=personal.enabled;
+  if (personal.settings) next.data={...next.data,...personal.settings};
+  if (personal.button) {
+    const controls=new Map((next.button?.buttons||[]).map(b=>[b.name,b]));
+    for (const b of personal.button.buttons)controls.set(b.name,b);
+    next.button={...next.button,...personal.button,buttons:[...controls.values()]};
+  }
+  return next;
+}
+
 function applyLayer(kind, current, { op, data, personal }) {
   if (op === 'disable') return current && { ...current, enabled: false };
   const next = { ...current, ...data };
   if (kind === 'entry' && op !== 'add' && typeof current?.enabled === 'boolean') next.enabled = current.enabled;
   if (kind === 'script') {
     next.type = 'script';
+    next.id = scriptId(current?.id || next.id);
     // 保留玩家保存的配置，各模组可补充自己的字段。
     if (data.data || current?.data) next.data = { ...data.data, ...current?.data };
   }
-  if (personal?.row) Object.assign(next, personal.row);
-  if (personal?.settings) next.data = {...next.data, ...personal.settings};
-  return next;
+  return applyPersonal(next,personal);
 }
 
 // 同一作品只占目标的一层。重复投稿的同名奇遇保留两条，显式覆盖同一目标取最后一项。
@@ -60,7 +72,7 @@ function installSteps(parts) {
     if (p.kind === 'story_pack') {
       const data = compileStoryEntry(p.data), title = data.name;
       for (let n=2; seen.has(data.name); n++) data.name = title + '（' + n + '）';
-      p = {kind:'entry', op:'add', data};
+      p = {kind:'entry', op:'add', data, ord:p.ord};
     }
     if (p.kind === 'entry') seen.add(p.data?.name || p.targetKey);
     const key = p.op === 'add' ? p.data?.id || partName(p.kind, p.data) : p.targetKey;
@@ -78,40 +90,96 @@ function matchesOriginal(kind, key, current, original) {
   return base?.[kind]?.[key] === sha256Hex(actual);
 }
 
-async function installPart(ledger, backups, workId, p, list, book, installedAt, migration) {
+// 暂停时的私有数据跟随部件身份，旧记录中的数组位置只用来查回当时的部件。
+const editKey = row => JSON.stringify([row.kind,row.targetKey || row.id || row.data?.id || row.data?.script_name || row.data?.name || row.name]);
+
+// The host may have saved an addition even though both acknowledgements were
+// lost. On an explicit retry after F5, recognize only this account/card/work's
+// same added rows. Store digests only, never script bodies or private data.
+function pendingAdds(host,bookName,workId) {
+  try {
+    const ctx=host.win.SillyTavern?.getContext?.(),avatar=ctx?.characters?.[ctx.characterId]?.avatar;
+    const account=ctx?.currentUser?.handle || ctx?.accountStorage?.getItem('dal-updates-v1.account');
+    const store=host.win.sessionStorage;
+    if(!account || !avatar || !store)return;
+    const key='dal-workshop:add:'+sha256Hex(JSON.stringify([account,avatar,bookName,workId]));
+    const prior=JSON.parse(store.getItem(key)||'{}'),now={};
+    const tag=(kind,row)=>sha256Hex(JSON.stringify([kind,row.id,partName(kind,row),
+      kind==='script'?row.content:[row.find_regex,row.replace_string]]));
+    return {
+      has:p=>!!prior?.[p.ord],
+      matches:(p,row)=>prior[p.ord]===tag(p.kind,row),
+      mark:(p,row)=>{now[p.ord]=tag(p.kind,row)},
+      save(){try{if(Object.keys(now).length)store.setItem(key,JSON.stringify(now))}catch{}},
+      clear(){try{store.removeItem(key)}catch{}},
+    };
+  } catch {} // Some embedded browsers disable sessionStorage.
+}
+
+// 只分离会被增删的容器。单个脚本以新对象替换，不复制整卡脚本正文。
+function copyScripts(list) {
+  return list.map(row=>{
+    if (row?.type !== 'folder') return row;
+    const folder = {...row};
+    for (const key of ['scripts','value']) if (Array.isArray(row[key])) folder[key] = copyScripts(row[key]);
+    return folder;
+  });
+}
+
+function scriptHome(list, place) {
+  for (const [id,name,field] of place.path) {
+    const folder = list.find(r => r.type === 'folder' && (id ? r.id === id : r.name === name));
+    if (!Array.isArray(folder?.[field])) return null;
+    list = folder[field];
+  }
+  return list;
+}
+
+async function installPart(ledger, backups, workId, p, list, book, installedAt, migration, insertions, claims) {
   const { kind, op, data } = p;
   const key = op === 'add' ? (data.id || partName(kind, data)) : p.targetKey;
   const name = op === 'add' ? partName(kind, data) : p.targetAlt || p.targetName || key;
   const owners = ownersOf(ledger, { kind, book, targetKey: key, name, id: data?.id });
   const active = owners.at(-1)?.rec;
-  if (migration && kind === 'script') {
-    const matches = row => row.type === 'folder' ? row.scripts?.some(matches) : row.id === key || (!data?.id && row.name === name);
-    if (list.some(row => row.type === 'folder' && matches(row))) {
-      throw new Error('脚本文件夹里已有「' + name + '」，已保留当前内容。');
-    }
-  }
-  let idx = list.findIndex(e => e.id && (e.id === key || e.id === active?.id));
-  if (idx < 0 && !(op === 'add' && data.id)) {
-    idx = list.findIndex(e => partName(kind, e) === key || partName(kind, e) === name ||
-      (active && partName(kind, e) === active.name));
+  const byId = e => e.id && (e.id === key || e.id === active?.id);
+  const byName = e => partName(kind,e) === key || partName(kind,e) === name || (active && partName(kind,e) === active.name);
+  const byNameAllowed = op !== 'add' || !data.id;
+  const retry=op==='add' && !owners.length && claims?.has(p) && (row=>claims.matches(p,row));
+  let idx;
+  if (kind === 'script') {
+    const target = findScript(list,byId);
+    const source = data?.id && data.id !== key && findScript(list,e=>e.id === data.id);
+    if (source && target && source.list[source.index] !== target.list[target.index])
+      throw new Error('已存在相同 ID 的脚本，已保留当前内容。');
+    const hit = target || source || (retry && findScript(list,retry)) || (byNameAllowed && findScript(list,byName));
+    if (hit) list = hit.list;
+    idx = hit ? hit.index : -1;
+  } else {
+    idx = list.findIndex(byId);
+    if (idx<0 && retry)idx=list.findIndex(retry);
+    if (idx < 0 && byNameAllowed) idx = list.findIndex(byName);
   }
   if (idx < 0 && op !== 'add') throw new Error('未找到要修改的部件「' + name + '」，请核对当前卡，或取消勾选这一项。');
   const current = list[idx];
+  const reclaimed=current && retry && retry(current);
   protectTarget(kind, op, current);
-  if (migration && (owners.length || current)) {
+  if (migration && !reclaimed && (owners.length || current)) {
     if (op === 'add' || owners.length) throw new Error('「' + name + '」在当前卡已有内容。');
     const old = await migration.backups.open({kind,targetKey:key,book:book && migration.source});
     if (!matchesOriginal(kind, key, current, old.original)) {
       throw new Error('「' + name + '」与原件不一致，已保留当前内容。');
     }
   }
-  let next = applyLayer(kind, current, p);
+  const defaults = applyLayer(kind,current,{op,data});
+  let next = p.personal ? applyLayer(kind,current,p) : defaults;
   const rec = {
-    kind, book, targetKey: key, id: next.id, name: partName(kind, next),
-    op: current && op === 'add' ? 'replace' : op,
-    installedSig: p.personal?.installedSig || localPartSig(kind, next),
-    ...(kind === 'script' ? { settingsSig:p.personal?.settingsSig || settingsSig(next) } : {}),
+    kind, book, ord:p.ord, targetKey: key, id: next.id, name: partName(kind, next),
+    ...(kind === 'entry' && Number.isSafeInteger(current?.uid) ? {uid:current.uid} : {}),
+    op: current && op === 'add' && !reclaimed ? 'replace' : op,
+    installedSig: localPartSig(kind, defaults),
+    ...(kind === 'script' ? { settingsSig:settingsSig(defaults) } : {}),
   };
+  if(rec.op==='add' && !owners.length)claims?.mark(p,next);
   if (current) {
     if (owners.length) {
       const first = owners[0].rec;
@@ -136,13 +204,17 @@ async function installPart(ledger, backups, workId, p, list, book, installedAt, 
         }
       }
       backup.saveLayers(layers);
-    } else if (!backup.original) backup.stash(current);
+    } else if (!backup.original && !reclaimed) backup.stash(current);
     list[idx] = next;
+  } else if (kind === 'script' && p.personal?.place) {
+    const parent = scriptHome(list,p.personal.place);
+    if (parent) insertions.push({parent,next,...p.personal.place});
+    else list.push(next);
   } else list.push(next);
   return rec;
 }
 
-async function uninstallPart(ledger, backups, workId, rec, list, edits) {
+async function uninstallPart(ledger, backups, workId, rec, list, edits, source) {
   const { kind } = rec;
   const owners = ownersOf(ledger, rec);
   const backup = await backups.open({ ...rec, targetKey: partKey(rec) });
@@ -150,8 +222,12 @@ async function uninstallPart(ledger, backups, workId, rec, list, edits) {
   const topId = layers.at(-1)?.workId ?? owners.at(-1)?.workId;
   const top = owners.find(o => o.workId === topId)?.rec || rec;
   // 有 ID 时，找不到表示目标已不在了，不能转而删除另一条同名原件。
-  const idx = top.id ? list.findIndex(e => e.id === top.id)
-    : list.findIndex(e => partName(kind, e) === top.name || partName(kind, e) === partKey(top));
+  const match = e => top.id ? e.id === top.id : partName(kind,e) === top.name || partName(kind,e) === partKey(top);
+  const hit = kind === 'script' ? findScript(list, match) : null;
+  if (hit) list = hit.list;
+  let idx = hit ? hit.index : kind === 'script' ? -1 : list.findIndex(match);
+  if (idx < 0 && kind === 'entry' && top.op === 'replace' && Number.isSafeInteger(top.uid))
+    idx = list.findIndex(row=>row.uid===top.uid);
   protectTarget(kind, rec.op, list[idx]);
   const remaining = layers.filter(layer => layer.workId !== workId);
   const nextOwner = owners.find(o => o.workId === remaining.at(-1)?.workId);
@@ -164,25 +240,47 @@ async function uninstallPart(ledger, backups, workId, rec, list, edits) {
   // 停用只占开关。移除顶层停用时，不回填旧正文、旧脚本配置或已被玩家删除的整行。
   const switchOnly = topId === workId && (layers.at(-1)?.op || rec.op) === 'disable';
   if (switchOnly && restored) restored = live && {...live, enabled:restored.enabled !== false};
-  const changed = !switchOnly && live && installed && localPartSig(kind, live) !== installed;
+  // An official update explicitly selected over this work has already
+  // refreshed the original. Removing the work must not archive it as an edit.
+  const actual = !switchOnly && live && installed && localPartSig(kind,live);
+  const changed = actual && actual!==installed && (!restored || actual!==localPartSig(kind,restored));
   if (changed && topId !== workId) {
     // 撤的是下层，玩家后来改过的上层仍应原位生效。
     backup.saveLayers(remaining);
     return false;
   }
   if (edits && live && topId === workId && rec.op !== 'disable') {
-    const personal = {installedSig:installed};
-    if (changed) {
-      personal.row = normalizePart(kind, live);
-      if (kind === 'script') delete personal.row.data;
+    const personal = {};
+    const expected=source && applyLayer(kind,restored,source);
+    if (changed && kind==='entry')personal.row=normalizePart(kind,live);
+    if (kind === 'entry' && rec.op === 'add' && live.enabled === false)
+      personal.row = {...personal.row,enabled:false};
+    if(kind==='script' || kind==='regex') {
+      const differs=(a,b)=>stableStringify(a)!==stableStringify(b);
+      if((live.enabled!==false)!==(expected?.enabled!==false))personal.enabled=live.enabled!==false;
+      if(kind==='script' && live.data && (!rec.settingsSig || settingsSig(live)!==rec.settingsSig)){
+        // 仅携带实改过的键，未动的作者缺省值留给新版或原件自行决定。
+        const settings=Object.fromEntries(Object.entries(live.data).filter(([k,v])=>
+          differs(v,expected?.data?.[k]) && differs(v,restored?.data?.[k])));
+        if(Object.keys(settings).length)personal.settings=settings;
+      }
+      if(kind==='script' && live.button){
+        const template=expected?.button;
+        const buttons=(live.button.buttons||[]).filter(b=>
+          differs(b,template?.buttons?.find(o=>o.name===b.name)));
+        const enabled=(live.button.enabled!==false)!==(template?.enabled!==false);
+        if(buttons.length || enabled)personal.button={buttons,...(enabled && {enabled:live.button.enabled!==false})};
+      }
+      // An edit to the button list alone must not pin the old script code.
+      if(changed){
+        const fields=Object.entries(live).filter(([k,v])=>
+          !['data','button','enabled','id','type'].includes(k) && differs(v,expected?.[k]));
+        if(fields.length)personal.row=Object.fromEntries(fields);
+      }
+      if(restored)restored=applyPersonal({...restored},personal);
     }
-    if (kind === 'script' && live.data && settingsSig(live) !== rec.settingsSig) {
-      personal.settingsSig = rec.settingsSig;
-      // 不把来自下层的默认设置带到下一次启用，更不把本机设置送入作品导出清单。
-      personal.settings = Object.fromEntries(Object.entries(live.data).filter(([k,v]) =>
-        JSON.stringify(v) !== JSON.stringify(restored?.data?.[k])));
-    }
-    if (personal.row || Object.keys(personal.settings || {}).length) edits.set(rec,personal);
+    if (!restored && hit?.path.length) personal.place = {path:hit.path,index:idx,step:edits.size};
+    if (Object.keys(personal).length) edits.set(rec,personal);
   }
   if (changed && kind === 'entry' && !edits) {
     const archive = { ...list[idx], enabled: false, name: '【卸载留档】' + list[idx].name };
@@ -231,10 +329,13 @@ export function buildImportPlan(host, bundle, selectedOrds = null) {
   }
   checkWorkId(bundle.work.id);
   const chosenSet = Array.isArray(selectedOrds) ? new Set(selectedOrds.map(Number)) : null;
-  const parts = bundle.parts.filter((p,i) => !chosenSet || chosenSet.has(Number(p.ord ?? i))).map((p, i) => {
+  const parts = bundle.parts.flatMap((p,i) => {
+    const ord = Number.isSafeInteger(p?.ord) ? p.ord : i;
+    if (chosenSet && !chosenSet.has(ord)) return [];
     if (!Object.hasOwn(KIND_OPS, p.kind) || !KIND_OPS[p.kind].includes(p.op || 'add')) throw new Error('未知部件或操作。');
-    if (mediaTypes.has(p.kind) || p.kind === 'story_pack') return incomingPart(p, i);
-    return {ord:i, op:'add', ...p};
+    if (mediaTypes.has(p.kind) || p.kind === 'story_pack') return [incomingPart(p, ord)];
+    if (p.kind==='script' && (p.op || 'add')==='add')return [{op:'add',...p,ord,data:{...p.data,id:scriptId(p.data?.id)}}];
+    return [{op:'add', ...p, ord}];
   });
   if (!parts.length) {
     throw new Error('未选择任何可导入部件');
@@ -305,18 +406,22 @@ function selectionKey(p) {
   return JSON.stringify([p.kind, p.op, key]);
 }
 
-export function buildSyncPlan(host, bundle, installed) {
+export function buildSyncPlan(host, bundle, installed, partial = false) {
   const selected = installed.selectedParts || installed.records || [];
+  // 没有原序号的旧整包只能在筛选前补序号，不能用最终安装清单中的下标。
+  const rows = bundle.parts.map((p,ord) => Number.isSafeInteger(p.ord) ? p : {...p,ord});
   const parts = [];
   for (const rec of selected) {
-    const matches = bundle.parts.filter(p => {
+    const matches = rows.filter(p => {
       if (typeof rec === 'string') return selectionKey(p) === rec;
       // 旧台账没有选项快照，只认原安装记录里可唯一对应的部件。
       if (p.kind !== rec.kind || p.op !== rec.op) return false;
+      if (mediaTypes.has(p.kind) && rec.targetKey) return rec.targetKey === mediaTarget(p.kind,p.data);
       if (p.op !== 'add') return rec.targetKey && rec.targetKey === p.targetKey;
       return rec.id ? rec.id === p.data?.id : rec.name && rec.name === p.name;
     });
     if (matches.length !== 1 || parts.includes(matches[0])) {
+      if (partial) return null; // 旧序号可能已挪位，交回调用方用完整清单重找。
       throw new Error('「' + installed.title + '」的部件已变动，请单独打开作品重新选择。');
     }
     parts.push(matches[0]);
@@ -328,62 +433,104 @@ export function buildSyncPlan(host, bundle, installed) {
 // affected resource across both operations, including the shared backup book.
 // Image cache entries are content-addressed and may already serve other works.
 export async function changeWork(host, action, bookName) {
-  const expected = bookName ?? (await host.getCharBookNames()).primary ?? '';
-  return withCardWriteLock(host.win, async () => {
+  // Start the ownership check immediately, but include even the first host
+  // read and time spent queuing in the same deadline.
+  if(host.writeSignal?.aborted)throw host.writeSignal.reason;
+  const first = bookName == null && host.getCharBookNames();
+  first?.catch?.(()=>{}); // May reject while a previous writer still runs.
+  return withCardWriteLock(host.win, async observeBook => {
+    const expected = bookName ?? (await first).primary ?? '';
     const names = await host.getCharBookNames();
+    observeBook.check();
     host.writableContext?.();
     if ((names.primary || '') !== expected) throw new Error('主书已切换，请重新确认。');
-    return changeWorkLocked(host, action, names);
-  });
+    return changeWorkLocked(host, action, names, observeBook);
+  },host.scriptWin || globalThis,host.writeSignal);
 }
 
-async function changeWorkLocked(host, action, names) {
+async function changeWorkLocked(host, action, names, observeBook) {
   const ledger = await loadCurrentLedger(host, names.primary);
+  const {check,signal}=observeBook;
+  check();
   const undo = new Map(), books = new Map();
+  let firstWrite = true;
+  async function writeBook(run) {
+    check();
+    // ST 全书共用一个保存计时器。备份书创建也可能先于主书触发立即保存。
+    if (firstWrite && host.win.document?.getElementById?.('WorldInfo')?.classList?.contains('openDrawer'))
+      await new Promise(resolve=>setTimeout(resolve,1100));
+    firstWrite = false;
+    return observeBook(run);
+  }
   const working = {
     ...host,
+    writeSignal:signal,
+    writeGlobalVar(key,value) { check();return host.writeGlobalVar(key,value,signal); },
+    notifyCardChanged(event) { check();return host.notifyCardChanged(event); },
     beforeStoreWrite(key, local) {
+      check();
       if (!undo.has(key)) undo.set(key, captureLedger(host, key, local));
     },
     async ensureWorldbook(name, options) {
-      const rows = await host.ensureWorldbook(name, options);
-      if (!books.has(name)) books.set(name, rows);
+      check();
+      const rows = await host.ensureWorldbook(name, options, writeBook);
+      check();
+      books.set(name, rows);
       return rows;
     },
     async saveWorldbook(name, rows) {
+      check();
       const key = 'book:' + name;
-      if (!undo.has(key)) {
-        const before = JSON.stringify(books.get(name) || await host.ensureWorldbook(name));
-        undo.set(key, () => host.saveWorldbook(name, JSON.parse(before)));
+      const prior=undo.get(key), before = books.get(name) || await host.ensureWorldbook(name);
+      if (!prior) {
+        const copy = JSON.stringify(before);
+        undo.set(key, () => host.saveWorldbook(name, JSON.parse(copy), null, null, writeBook));
       }
-      await host.saveWorldbook(name, rows);
+      // 换版可能多次触碰同本书。按相反顺序仅撤销确实写入过的字段。
+      const remember = restore => {
+        if(restore)undo.set(key,async()=>{await restore();await prior?.()});
+        else if(!prior)undo.delete(key);
+      };
+      await host.saveWorldbook(name, rows, before, remember, writeBook);
+      check();
     },
   };
   for (const [getter, setter] of [['getCharRegexes','saveCharRegexes'],['getCharScripts','saveCharScripts']]) {
     working[setter] = async value => {
+      check();
       if (!undo.has(setter)) {
         const original = JSON.stringify(await host[getter]());
         undo.set(setter, async () => {
-          if (JSON.stringify(await host[getter]()) !== original) await host[setter](JSON.parse(original));
+          if (JSON.stringify(await host[getter]()) !== original) {
+            check();
+            await host[setter](JSON.parse(original),signal);
+          }
         });
       }
-      return host[setter](value);
+      check();
+      return host[setter](value,signal);
     };
   }
   for (const setter of ['bindAdditionalBook','unbindAdditionalBook']) {
     working[setter] = async name => {
+      check();
       undo.set('binding:' + name, () => names.additional?.includes(name)
-        ? host.bindAdditionalBook(name) : host.unbindAdditionalBook(name));
-      return host[setter](name);
+        ? host.bindAdditionalBook(name,signal) : host.unbindAdditionalBook(name,signal));
+      return host[setter](name,signal);
     };
   }
   try {
     return await action(working);
   } catch (error) {
-    let incomplete = false;
-    for (const restore of Array.from(undo.values()).reverse()) {
+    check();
+    let incomplete = !!error.unconfirmed;
+    for (const [key,restore] of Array.from(undo.entries()).reverse()) {
+      check();
+      if(incomplete && key==='book:'+BACKUP_BOOK_NAME)continue;
+      if(error.unconfirmed===key)continue;
       try { await restore(); } catch { incomplete = true; }
     }
+    check();
     if (undo.size) {
       applyRuntimeMediaHooks(host, ledger);
       host.notifyCardChanged({scope:'restore'});
@@ -398,6 +545,7 @@ export async function executeImportPlan(host, plan) {
 }
 async function installWork(host, plan, resume) {
   const { work, parts, images, migration } = plan;
+  if (parts.some(p=>p.kind==='script')) host.writableContext?.('script');
   checkSaveCapacity(host, work.id, parts.filter(p => p.kind === 'save').map(p => p.data?.name || work.title));
   const books = await host.getCharBookNames();
   if (!books.primary && work.wbMode !== 'separate' && parts.some(p => p.kind === 'entry' || p.kind === 'story_pack')) {
@@ -411,8 +559,8 @@ async function installWork(host, plan, resume) {
   }
   const pending = {};
   if (Object.hasOwn(ledger.installed, work.id) && !resume) await uninstallWork(host, work.id, { silent: true, pending });
-  const freshLedger = await loadCurrentLedger(host, books.primary);
-  const backups = modBackups(host, freshLedger);
+  const freshLedger = pending.ledger || await loadCurrentLedger(host, books.primary);
+  const backups = pending.backups || modBackups(host, freshLedger);
 
   const uploadedPaths = await persistImages(host, parts, images);
   const sounds = new Map(parts.filter(p => p.kind === 'audio' && p.data.hash).map(p => [p.data.hash,p.data.ext]));
@@ -421,7 +569,7 @@ async function installWork(host, plan, resume) {
   }
 
   const installedAt = resume?.installedAt ?? Math.max(Date.now(), ...Object.values(freshLedger.installed).map(x=>(x.installedAt || 0) + 1));
-  const records = [];
+  const records = [], insertions = [];
   const separate = work.wbMode === 'separate' &&
     parts.some(p => p.kind === 'story_pack' || (p.kind === 'entry' && p.op === 'add'));
   let targetBook = books.primary, ownsBinding = false;
@@ -442,9 +590,11 @@ async function installWork(host, plan, resume) {
   }
 
   const booksToSave = new Map();
+  const claims=parts.some(p=>p.op==='add' && (p.kind==='script' || p.kind==='regex'))
+    ? pendingAdds(host,books.primary,work.id) : null;
 
-  let regexList = null;
-  let regexDirty = false;
+  let regexList = pending.regexes;
+  let regexDirty = Boolean(regexList);
   const ensureRegexLoaded = async () => {
     if (!regexList) regexList = [...await host.getCharRegexes()];
     return regexList;
@@ -453,17 +603,20 @@ async function installWork(host, plan, resume) {
   let scriptList = pending.scripts;
   let scriptDirty = Boolean(scriptList);
   const ensureScriptLoaded = async () => {
-    if (!scriptList) scriptList = [...await host.getCharScripts()];
+    if (!scriptList) scriptList = copyScripts(await host.getCharScripts());
     return scriptList;
   };
 
   const local = resume?.hasEdits && await backups.open({kind:'paused',targetKey:work.id});
   if (local && !local.original) throw new Error('暂停时的手改备份暂时读不到，请检查工坊备份书。');
+  const edits = new Map(Object.entries(local?.original || pending.edits || {}).map(([key,value]) => [
+    /^\d+$/.test(key) && resume?.records?.[key] ? editKey(resume.records[key]) : key,value,
+  ]));
   for (let p of installSteps(parts)) {
-    const personal = local?.original?.[records.length];
+    const personal = edits.get(editKey(p));
     if (personal) p = {...p, personal};
     if (mediaTypes.has(p.kind)) {
-      records.push({ kind:p.kind, op:p.op, targetKey:mediaTarget(p.kind, p.data), name:p.name });
+      records.push({ kind:p.kind, op:p.op, ord:p.ord, targetKey:mediaTarget(p.kind, p.data), name:p.name });
       continue;
     }
     if (p.kind === 'spirit') {
@@ -493,7 +646,7 @@ async function installWork(host, plan, resume) {
           diskPath: diskAvatar,
         });
       }
-      records.push({ kind: 'spirit', op: 'add', name: p.name });
+      records.push({ kind: 'spirit', op: 'add', ord:p.ord, name: p.name });
       continue;
     }
 
@@ -504,7 +657,7 @@ async function installWork(host, plan, resume) {
         draft: p.data?.draft,
         workId: work.id,
       });
-      records.push({ kind: 'save', op: 'add', name: p.name });
+      records.push({ kind: 'save', op: 'add', ord:p.ord, name: p.name });
       continue;
     }
 
@@ -514,7 +667,7 @@ async function installWork(host, plan, resume) {
       if (p.op === 'replace') {
         const targetKey = p.targetKey || p.targetAlt || d.roleName;
         const prev = freshLedger.avatars.replacedDefaults[targetKey] || null;
-        const rec = { kind: 'avatar', op: 'replace', targetKey, name: p.name, diskPath };
+        const rec = { kind: 'avatar', op: 'replace', ord:p.ord, targetKey, name: p.name, diskPath };
         if (ownersOf(freshLedger, rec).some(o => o.legacy)) rec.legacyBackup = true;
         const backup = await backups.open(rec);
         if (!backup.original) backup.stash({ prev });
@@ -522,7 +675,7 @@ async function installWork(host, plan, resume) {
         if (!top || freshLedger.installed[top.workId].installedAt <= installedAt) freshLedger.avatars.replacedDefaults[targetKey] = diskPath;
         records.push(rec);
       } else {
-        records.push({ kind: 'avatar', op: 'add', name: p.name, hash: d.image });
+        records.push({ kind: 'avatar', op: 'add', ord:p.ord, name: p.name, hash: d.image });
       }
       // 替换默认头像的图片也可以单独作为玩家或其他角色头像选用。
       freshLedger.avatars.extras ||= [];
@@ -542,7 +695,7 @@ async function installWork(host, plan, resume) {
       const diskPath = uploadedPaths[d.image] || `/user/images/dal-workshop/${d.image}.webp`;
       freshLedger.cgs = (freshLedger.cgs || []).filter(x => x.id !== d.id || x.workId !== work.id);
       freshLedger.cgs.push({ ...d, workId: work.id, diskPath });
-      records.push({ kind: 'cg', op: p.op, id: d.id, name: p.name });
+      records.push({ kind: 'cg', op: p.op, ord:p.ord, id: d.id, name: p.name });
       continue;
     }
 
@@ -557,7 +710,7 @@ async function installWork(host, plan, resume) {
       booksToSave.set(book, list);
     } else if (p.kind === 'regex' || p.kind === 'script') {
       const list = p.kind === 'regex' ? await ensureRegexLoaded() : await ensureScriptLoaded();
-      const rec = await installPart(freshLedger, backups, work.id, p, list, undefined, installedAt, migration);
+      const rec = await installPart(freshLedger, backups, work.id, p, list, undefined, installedAt, migration, insertions,claims);
       records.push(rec);
       if (p.kind === 'regex') regexDirty = true;
       else scriptDirty = true;
@@ -566,10 +719,18 @@ async function installWork(host, plan, resume) {
 
   if (local) local.remove();
   const manifest = resume?.parts || await storeParts(backups, work.id, parts);
-  await backups.save();
+  // 初装先留底。换版和重新启用先确认新版扩展，再清理原件和暂停时的手改备份。
+  const replacing = pending.ledger || local;
+  if (!replacing) await backups.save();
   for (const [book, list] of booksToSave) await host.saveWorldbook(book, list);
   if (separate && booksToSave.has(targetBook)) await host.bindAdditionalBook(targetBook);
+  claims?.save();
   if (regexDirty && regexList) await host.saveCharRegexes(regexList);
+  if (scriptDirty) {
+    for (const slot of insertions.sort((a,b)=>b.step-a.step)) slot.parent.splice(slot.index,0,slot.next);
+    await host.saveCharScripts(scriptList);
+  }
+  if (replacing) await backups.save();
 
   freshLedger.cardVer = host.currentCardVersion();
   freshLedger.installed[work.id] = {
@@ -593,10 +754,9 @@ async function installWork(host, plan, resume) {
     freshLedger.cgs.sort(byLayer);
   }
   await saveLedger(host, freshLedger);
+  claims?.clear();
   applyRuntimeMediaHooks(host, freshLedger);
   host.notifyCardChanged({ scope: 'import', workId: work.id });
-  // 该调用可能直接重载当前脚本，台账和备份必须已经保存。
-  if (scriptDirty) await host.saveCharScripts(scriptList);
   return { ok: true, count: records.length, workId: work.id };
 }
 
@@ -624,20 +784,32 @@ async function uninstallWork(host, workId, { silent = false, pending, pause = fa
   const backups = modBackups(host, ledger);
   const inst = ledger.installed?.[checkWorkId(workId)];
   if (!inst) return { ok: true, skipped: true };
+  // 换版只在内存中撤旧层，连同新版一次提交，不先清掉磁盘里的原件。
+  if (pending) Object.assign(pending,{ledger,backups});
+  if (!inst.paused && inst.records?.some(r=>r.kind==='script')) host.writableContext?.('script');
   if (pause && !inst.parts) {
     inst.workId = workId;
     inst.parts = await storeParts(backups, workId, await installedParts(host, ledger, inst, backups));
+  }
+  // Read the original public parts once before removing them. Never infer
+  // author defaults from a user's live script or copy private edits into parts.
+  const sources=new Map();
+  if(!inst.paused && inst.parts?.some(p=>p.kind==='script' || p.kind==='regex')){
+    try {
+      for(const p of await installedParts(host,ledger,inst,backups))sources.set(editKey(p),p);
+    } catch { /* Old installs may lack a package backup; keep their live edits. */ }
   }
   if (!pause) await forgetParts(backups, inst);
   if (inst.paused) {
     if (inst.hasEdits) {
       const local = await backups.open({kind:'paused',targetKey:workId});
       // 彻底卸载时只留一份确有改动的停用备份，不把它重新挂回角色卡。
-      const kept = await backups.open({kind:'手改留档',targetKey:workId});
-      if (local.original) kept.stash(local.original);
+      if (pending)pending.edits=local.original;
+      else if(local.original)(await backups.open({kind:'手改留档',targetKey:workId})).stash(local.original);
       local.remove();
     }
     delete ledger.installed[workId];
+    if (pending) return;
     await backups.save();
     await saveLedger(host, ledger);
     if (!silent) host.notifyCardChanged({scope:'uninstall', workId});
@@ -668,6 +840,7 @@ async function uninstallWork(host, workId, { silent = false, pending, pause = fa
   let scriptDirty = false;
 
   const edits = pause ? new Map() : null;
+  const privateEdits = edits || new Map();
   for (const rec of inst.records || []) {
     if (rec.kind === 'avatar' && rec.op === 'replace') {
       const remaining = ownersOf(ledger, rec).filter(o => o.workId !== workId);
@@ -684,10 +857,10 @@ async function uninstallWork(host, workId, { silent = false, pending, pause = fa
       if (await uninstallPart(ledger, backups, workId, rec, list, edits)) dirtyBooks.add(rec.book);
     } else if (rec.kind === 'regex') {
       if (!regexList) regexList = [...await host.getCharRegexes()];
-      if (await uninstallPart(ledger, backups, workId, rec, regexList, edits)) regexDirty = true;
+      if (await uninstallPart(ledger, backups, workId, rec, regexList, privateEdits,sources.get(editKey(rec)))) regexDirty = true;
     } else if (rec.kind === 'script') {
-      if (!scriptList) scriptList = [...await host.getCharScripts()];
-      if (await uninstallPart(ledger, backups, workId, rec, scriptList, edits)) scriptDirty = true;
+      if (!scriptList) scriptList = copyScripts(await host.getCharScripts());
+      if (await uninstallPart(ledger, backups, workId, rec, scriptList, privateEdits,sources.get(editKey(rec)))) scriptDirty = true;
     }
   }
 
@@ -698,22 +871,29 @@ async function uninstallWork(host, workId, { silent = false, pending, pause = fa
       !Object.values(ledger.installed).some(other => other !== inst && !other.paused && other.bookName === extension)) {
     await host.unbindAdditionalBook(extension);
   }
-  if (regexDirty && regexList) await host.saveCharRegexes(regexList);
+  if (pending) {
+    if (regexDirty) pending.regexes=regexList;
+    if (scriptDirty) pending.scripts=scriptList;
+    pending.edits=Object.fromEntries([...privateEdits].map(([rec,data])=>[editKey(rec),data]));
+  } else {
+    if (!pause) {
+      const archive=[...privateEdits].filter(([r,p])=>r.op==='add' && (p.row || p.settings || p.button || p.enabled!=null));
+      if(archive.length)await backups.archiveBeforeRemoval(workId,Object.fromEntries(archive.map(([rec,data])=>[editKey(rec),data])));
+    }
+    if (regexDirty && regexList) await host.saveCharRegexes(regexList);
+    if (scriptDirty) await host.saveCharScripts(scriptList);
+  }
   if (edits?.size) {
     const local = await backups.open({kind:'paused',targetKey:workId});
-    local.stash(Object.fromEntries([...edits].map(([rec,data])=>[inst.records.indexOf(rec),data])));
+    local.stash(Object.fromEntries([...edits].map(([rec,data])=>[editKey(rec),data])));
     inst.hasEdits = true;
   }
-  await backups.save();
-
   if (pause) inst.paused = true;
   else delete ledger.installed[workId];
+  if (pending) return;
+  await backups.save();
   await saveLedger(host, ledger);
   applyRuntimeMediaHooks(host, ledger);
   if (!silent) host.notifyCardChanged({ scope: pause ? 'pause' : 'uninstall', workId });
-  if (scriptDirty) {
-    if (pending) pending.scripts = scriptList; // 同作品升级，合并到安装的最后一次写入。
-    else await host.saveCharScripts(scriptList);
-  }
   return { ok: true, ...(pause ? { paused: true } : {}) };
 }
